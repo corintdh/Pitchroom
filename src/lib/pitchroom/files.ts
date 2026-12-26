@@ -39,6 +39,8 @@ function validNotes(notes: unknown, duration: number): notes is VocalNote[] {
       || !between(note.originalPitch, MIN_PITCH - 4, MAX_PITCH + 4)
       || !between(note.pitch, MIN_PITCH, MAX_PITCH) || !Number.isInteger(note.pitch)
       || !between(note.vibrato, 0, 100) || !between(note.gain, -18, 6)
+      || (note.tuneCents !== undefined && !between(note.tuneCents, -100, 100))
+      || (note.slideMs !== undefined && !between(note.slideMs, 0, 1000))
       || typeof note.harmony !== 'boolean' || !Array.isArray(note.contour)) return false
     ids.add(note.id)
     let previousTime = -1
