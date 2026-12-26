@@ -10,19 +10,56 @@ export type VocalNote = {
   vibrato: number
   gain: number
   harmony: boolean
+  tuneCents?: number
+  slideMs?: number
 }
 
 export type AudioTrack = { sampleRate: number; channels: Float32Array[] }
+
+export type ScaleMode =
+  | 'chromatic'
+  | 'major'
+  | 'minor'
+  | 'harmonicMinor'
+  | 'melodicMinor'
+  | 'majorPentatonic'
+  | 'minorPentatonic'
+  | 'dorian'
+  | 'mixolydian'
+
+export const ROOT_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const
+
+export const SCALE_LABELS: Record<ScaleMode, string> = {
+  chromatic: 'Chromatic (Off)',
+  major: 'Major',
+  minor: 'Natural Minor',
+  harmonicMinor: 'Harmonic Minor',
+  melodicMinor: 'Melodic Minor',
+  majorPentatonic: 'Major Pentatonic',
+  minorPentatonic: 'Minor Pentatonic',
+  dorian: 'Dorian',
+  mixolydian: 'Mixolydian',
+}
+
+const SCALE_INTERVALS: Record<ScaleMode, number[]> = {
+  chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
+  melodicMinor: [0, 2, 3, 5, 7, 9, 11],
+  majorPentatonic: [0, 2, 4, 7, 9],
+  minorPentatonic: [0, 3, 5, 7, 10],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+}
 
 export const MIN_PITCH = 24
 export const MAX_PITCH = 96
 export const MAX_SECONDS = 300
 export const MIN_NOTE_SECONDS = 0.065
 
-const pitchNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
-
 export function noteName(pitch: number) {
-  return pitchNames[pitch % 12] + (Math.floor(pitch / 12) - 1)
+  return ROOT_NAMES[((pitch % 12) + 12) % 12] + (Math.floor(pitch / 12) - 1)
 }
 
 export function pitchFrequency(pitch: number) {
@@ -37,6 +74,68 @@ export function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
+export function snapPitchToScale(pitch: number, root: number, mode: ScaleMode): number {
+  if (mode === 'chromatic') return clamp(Math.round(pitch), MIN_PITCH, MAX_PITCH)
+  const intervals = SCALE_INTERVALS[mode]
+  let best = clamp(Math.round(pitch), MIN_PITCH, MAX_PITCH)
+  let bestDist = Infinity
+  for (let candidate = MIN_PITCH; candidate <= MAX_PITCH; candidate += 1) {
+    const semitone = (((candidate - root) % 12) + 12) % 12
+    if (!intervals.includes(semitone)) continue
+    const dist = Math.abs(candidate - pitch)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = candidate
+    }
+  }
+  return best
+}
+
+export function detectRhythm(notes: VocalNote[]): { bpm: number; timeSignature: string } {
+  const lead = notes.filter(n => !n.harmony).sort((a, b) => a.start - b.start)
+  if (lead.length < 2) return { bpm: 120, timeSignature: '4/4' }
+
+  const iois: number[] = []
+  for (let i = 1; i < lead.length; i += 1) {
+    const dt = lead[i].start - lead[i - 1].start
+    if (dt >= 0.18 && dt <= 2.0) iois.push(dt)
+  }
+  if (!iois.length) return { bpm: 120, timeSignature: '4/4' }
+
+  let bestBpm = 120
+  let bestScore = -Infinity
+  for (let bpm = 65; bpm <= 175; bpm += 1) {
+    const beat = 60 / bpm
+    let score = 0
+    for (const ioi of iois) {
+      const ratio = ioi / beat
+      const nearestSub = Math.round(ratio * 2) / 2
+      if (nearestSub > 0) {
+        const error = Math.abs(ratio - nearestSub) / nearestSub
+        if (error < 0.12) score += 1 - error * 4
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestBpm = bpm
+    }
+  }
+
+  const beat = 60 / bestBpm
+  let score3 = 0
+  let score4 = 0
+  for (const note of lead) {
+    const beatPos = note.start / beat
+    const mod3 = Math.min(beatPos % 3, 3 - (beatPos % 3))
+    const mod4 = Math.min(beatPos % 4, 4 - (beatPos % 4))
+    if (mod3 < 0.15) score3 += 1
+    if (mod4 < 0.15) score4 += 1
+  }
+
+  const timeSignature = score3 > score4 * 1.18 ? '3/4' : '4/4'
+  return { bpm: bestBpm, timeSignature }
+}
+
 export function newNote(id: string, start: number, end: number, originalPitch: number, contour: PitchPoint[]): VocalNote {
   return {
     id,
@@ -48,6 +147,8 @@ export function newNote(id: string, start: number, end: number, originalPitch: n
     gain: 0,
     vibrato: 0,
     harmony: false,
+    tuneCents: 0,
+    slideMs: 0,
   }
 }
 
