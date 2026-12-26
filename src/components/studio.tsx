@@ -3,8 +3,8 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
 import {
   AudioLines, Check, CheckSquare, CircleHelp, CopyPlus, Crosshair, Download, FilePlus2, FolderOpen, Headphones,
-  Home, Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
-  SkipBack, SlidersHorizontal, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
+  Home, Layers, Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
+  SkipBack, Sliders, SlidersHorizontal, Sparkles, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
 } from 'lucide-react'
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
@@ -557,7 +557,7 @@ export function Studio() {
           <button type="button" className="pr-brand pr-brand-btn" onClick={returnToTitle} title="Back to start screen">
             <div className="pr-logo"><AudioLines size={21} strokeWidth={2.35} aria-hidden="true" /></div>
             <span>Pitchroom<span className="pr-brand-period">.</span></span>
-            <span className="pr-open-source">FREE WEB STUDIO</span>
+            <span className="pr-open-source">VOCAL STUDIO</span>
           </button>
           <div className="pr-file-actions">
             {started && (
@@ -616,55 +616,102 @@ export function Studio() {
         )}
 
         {!started ? (
-          <section className="pr-title-screen pr-panel" aria-label="Welcome to Pitchroom">
-            <div className="pr-title-badge">
-              <AudioLines size={28} strokeWidth={2.2} aria-hidden="true" />
-            </div>
-            <h1>Pitchroom<span className="pr-brand-period">.</span></h1>
-            <p className="pr-title-sub">
-              Precision browser-based vocal pitch correction, glide shaping, and harmony sculpting—processed 100% locally on your device.
-            </p>
+          <div className="pr-landing">
+            <section className="pr-hero-card" aria-label="Welcome to Pitchroom">
+              <div className="pr-hero-pill">
+                <Sparkles size={13} aria-hidden="true" />
+                <span>BROWSER-BASED VOCAL PITCH &amp; HARMONY ENGINE</span>
+              </div>
 
-            <div className="pr-title-actions">
-              <button
-                type="button"
-                className="pr-button pr-primary pr-title-cta"
-                disabled={!!busy}
-                onClick={() => loadedFile.current?.click()}
-              >
-                <Upload size={18} aria-hidden="true" />
-                <span>Import audio</span>
-              </button>
+              <div className="pr-hero-logo-wrap">
+                <div className="pr-hero-logo">
+                  <AudioLines size={36} strokeWidth={2.3} aria-hidden="true" />
+                </div>
+              </div>
 
-              <button
-                type="button"
-                className="pr-button pr-title-cta"
-                disabled={!!busy}
-                onClick={() => loadedProject.current?.click()}
-              >
-                <FolderOpen size={18} aria-hidden="true" />
-                <span>Open project</span>
-              </button>
+              <h1 className="pr-hero-title">
+                Shape every vocal note<br />
+                <span>with studio precision.</span>
+              </h1>
 
-              <button
-                type="button"
-                className="pr-button pr-title-cta"
-                disabled={!!busy}
-                onClick={startNewProject}
-              >
-                <FilePlus2 size={18} aria-hidden="true" />
-                <span>Start a new project</span>
-              </button>
-            </div>
+              <p className="pr-hero-subtitle">
+                Detect melodies automatically, sculpt pitch glides and micro-tuning, snap tracks to any musical scale, and build layered vocal harmonies—right in your browser.
+              </p>
 
-            <div className="pr-title-drop-hint">
-              Or drag and drop any WAV, MP3, M4A, Ogg, or <code>.pitchroom</code> file anywhere on this page
-            </div>
+              <div className="pr-hero-actions">
+                <button
+                  type="button"
+                  className="pr-hero-btn pr-hero-btn-primary"
+                  disabled={!!busy}
+                  onClick={() => loadedFile.current?.click()}
+                >
+                  <Upload size={19} aria-hidden="true" />
+                  <span>Import audio</span>
+                </button>
 
-            <div className="pr-title-footer-row">
-              <Guide />
-            </div>
-          </section>
+                <button
+                  type="button"
+                  className="pr-hero-btn pr-hero-btn-secondary"
+                  disabled={!!busy}
+                  onClick={() => loadedProject.current?.click()}
+                >
+                  <FolderOpen size={19} aria-hidden="true" />
+                  <span>Open project</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="pr-hero-btn pr-hero-btn-secondary"
+                  disabled={!!busy}
+                  onClick={startNewProject}
+                >
+                  <FilePlus2 size={19} aria-hidden="true" />
+                  <span>Start a new project</span>
+                </button>
+              </div>
+
+              <div className="pr-hero-dropzone" onClick={() => loadedFile.current?.click()}>
+                <Upload size={15} aria-hidden="true" />
+                <span>Drag and drop a <strong>WAV, MP3, M4A, Ogg</strong>, or <code>.pitchroom</code> file anywhere to jump straight in</span>
+              </div>
+            </section>
+
+            <section className="pr-about-section" aria-labelledby="pr-about-heading">
+              <div className="pr-about-header">
+                <span className="pr-about-eyebrow">ABOUT PITCHROOM</span>
+                <h2 id="pr-about-heading">Built for vocalists, producers, and songwriters</h2>
+                <p>
+                  Pitchroom runs a pitch-synchronous vocal engine directly inside your web browser—giving you instant visual pitch control without uploads, subscriptions, or server delays.
+                </p>
+              </div>
+
+              <div className="pr-about-grid">
+                <article className="pr-about-card">
+                  <div className="pr-about-icon"><Sliders size={20} aria-hidden="true" /></div>
+                  <h3>Note-by-Note &amp; Glide Control</h3>
+                  <p>
+                    Inspect raw detected pitch curves beneath every note, fine-tune by cents, dial in smooth portamento slide times between notes, or lock selections to a reference piano key.
+                  </p>
+                </article>
+
+                <article className="pr-about-card">
+                  <div className="pr-about-icon"><Layers size={20} aria-hidden="true" /></div>
+                  <h3>Scale Snapping &amp; Harmonies</h3>
+                  <p>
+                    Automatically detect tempo and time signature, snap melodies into Major, Minor, Pentatonic, or modal scales, and stack custom vocal harmonies in seconds.
+                  </p>
+                </article>
+
+                <article className="pr-about-card">
+                  <div className="pr-about-icon"><ShieldCheck size={20} aria-hidden="true" /></div>
+                  <h3>100% Private &amp; Free to Use</h3>
+                  <p>
+                    Your recordings never leave your computer. Use Pitchroom freely on the official site for personal or commercial releases—no credit or payment required.
+                  </p>
+                </article>
+              </div>
+            </section>
+          </div>
         ) : (
           <>
             <div className="pr-intro">
