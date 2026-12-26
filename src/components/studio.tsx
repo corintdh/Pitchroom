@@ -995,6 +995,47 @@ export function Studio() {
         </footer>
 
         {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file or Pitchroom project</div>}
+
+        <style>{`
+          .pr-brand-btn { background: transparent; border: 0; padding: 0; color: inherit; }
+          .pr-toolbar-wrap { flex-wrap: wrap; }
+          .pr-scale-group { display: flex; align-items: center; gap: 5px; }
+          .pr-select { height: 31px; padding: 0 8px; border: 1px solid #e5e0ee; border-radius: 6px; background: #fff; color: #1e192b; font-weight: 600; font-size: 11.5px; }
+          .pr-tool-snap { background: #f1ebff; color: #542eb5; border-color: #e8ddfa; }
+          .pr-legend-raw i { width: 12px; height: 2px; background: #e06d53 !important; border-radius: 1px; }
+          .pr-key-armed { background: #fde68a !important; color: #78350f !important; font-weight: 700; box-shadow: inset 0 0 0 1.5px #d97706; }
+          .pr-actual-pitch-line { position: absolute; z-index: 2; height: 16px; pointer-events: none; opacity: 0.85; }
+          .pr-actual-pitch-line svg { width: 100%; height: 100%; overflow: visible; fill: none; stroke: #e06d53; stroke-width: 1.5; }
+          .pr-marquee { position: absolute; z-index: 6; pointer-events: none; background: rgba(104, 65, 207, 0.14); border: 1.5px dashed #6841cf; border-radius: 4px; }
+          .pr-notice-top { margin-top: 18px; }
+          .pr-landing { max-width: 1040px; margin: 0 auto; padding: 44px 0 36px; display: flex; flex-direction: column; gap: 56px; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+          .pr-hero-card { background: radial-gradient(circle at 50% 0%, #f3ecff 0%, #ffffff 65%); border: 1px solid #e4dcf2; border-radius: 24px; padding: 64px 36px 52px; text-align: center; display: flex; flex-direction: column; align-items: center; box-shadow: 0 14px 40px rgba(45, 28, 86, 0.06); }
+          .pr-hero-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px; border-radius: 999px; background: #efe7ff; border: 1px solid #dfd1fc; color: #5731b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; font-size: 11px; letter-spacing: 0.06em; margin-bottom: 24px; }
+          .pr-hero-logo-wrap { margin-bottom: 22px; }
+          .pr-hero-logo { width: 72px; height: 72px; border-radius: 20px; background: linear-gradient(145deg, #744ce0, #552eb8); color: #fff; display: grid; place-items: center; box-shadow: 0 14px 28px rgba(104, 65, 207, 0.28); }
+          .pr-hero-title { margin: 0 0 18px; font-weight: 800; font-size: clamp(36px, 5vw, 54px); line-height: 1.08; letter-spacing: -0.035em; color: #1c162b; }
+          .pr-hero-title span { color: #6841cf; }
+          .pr-hero-subtitle { margin: 0 auto 34px; max-width: 600px; font-size: 16.5px; line-height: 1.65; color: #5b526c; }
+          .pr-hero-actions { display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 14px; width: 100%; max-width: 650px; margin-bottom: 26px; }
+          .pr-hero-btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 50px; padding: 0 20px; border-radius: 12px; font-weight: 700; font-size: 14px; cursor: pointer; }
+          .pr-hero-btn-primary { background: #6841cf; border: 1px solid #6841cf; color: #fff; box-shadow: 0 6px 18px rgba(104, 65, 207, 0.28); }
+          .pr-hero-btn-primary:hover { background: #542eb5; }
+          .pr-hero-btn-secondary { background: #fff; border: 1px solid #ded6ec; color: #1e192b; }
+          .pr-hero-btn-secondary:hover { background: #f8f4ff; border-color: #cbb9ec; color: #542eb5; }
+          .pr-hero-dropzone { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 20px; border-radius: 11px; border: 1.5px dashed #d3c6eb; background: #faf7ff; color: #5e5470; font-size: 13px; cursor: pointer; }
+          .pr-hero-dropzone code { font-family: ui-monospace, monospace; background: #ebe1ff; color: #532db3; padding: 2px 6px; border-radius: 5px; }
+          .pr-about-section { display: flex; flex-direction: column; gap: 28px; }
+          .pr-about-header { text-align: center; max-width: 640px; margin: 0 auto; }
+          .pr-about-eyebrow { display: inline-block; font-family: ui-monospace, monospace; font-weight: 600; font-size: 11px; letter-spacing: 0.08em; color: #6841cf; margin-bottom: 10px; }
+          .pr-about-header h2 { margin: 0 0 12px; font-weight: 800; font-size: 30px; line-height: 1.15; letter-spacing: -0.025em; color: #1e192b; }
+          .pr-about-header p { margin: 0; font-size: 15px; line-height: 1.65; color: #645c73; }
+          .pr-about-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+          .pr-about-card { background: #fff; border: 1px solid #e5e0ee; border-radius: 16px; padding: 26px 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 4px 14px rgba(35, 22, 66, 0.03); }
+          .pr-about-icon { width: 42px; height: 42px; border-radius: 11px; background: #f1ebff; color: #6841cf; display: grid; place-items: center; }
+          .pr-about-card h3 { margin: 2px 0 0; font-weight: 700; font-size: 17px; color: #1e192b; }
+          .pr-about-card p { margin: 0; font-size: 13.5px; line-height: 1.6; color: #645c73; }
+          @media (max-width: 760px) { .pr-hero-actions, .pr-about-grid { grid-template-columns: 1fr; } }
+        `}</style>
       </main>
     </div>
   )
