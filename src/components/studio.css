@@ -1,18 +1,18 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap');
+@import url('https://googleapis.com');
 
 :root {
-  --pr-bg: #f7f6f3;
+  --pr-bg: #f6f5f9;
   --pr-paper: #fff;
-  --pr-ink: #252035;
-  --pr-muted: #675f73;
-  --pr-line: #e7e3eb;
+  --pr-ink: #1e192b;
+  --pr-muted: #645c73;
+  --pr-line: #e5e0ee;
   --pr-purple: #6841cf;
-  --pr-purple-dark: #5630b8;
-  --pr-lavender: #f2ecff;
+  --pr-purple-dark: #542eb5;
+  --pr-lavender: #f1ebff;
   --pr-teal: #217c6e;
-  --pr-mono: 'IBM Plex Mono', monospace;
-  --pr-font: 'DM Sans', sans-serif;
-  --pr-display: 'Instrument Sans', sans-serif;
+  --pr-mono: 'JetBrains Mono', monospace;
+  --pr-font: 'Inter', sans-serif;
+  --pr-display: 'Plus Jakarta Sans', sans-serif;
 }
 
 .pr-app {
