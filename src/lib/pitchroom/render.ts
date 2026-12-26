@@ -32,9 +32,7 @@ function peakNear(samples: Float32Array, predicted: number, radius: number, pola
   return peak
 }
 
-// Pitch-synchronous overlap-add reuses the samples around vocal pulses. Pulse
-// spacing sets pitch, while the output range and the grain lengths stay fixed.
-function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: number) {
+function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: number, prevPitch?: number) {
   const { channels, sampleRate } = track
   const reference = channels[0]
   const sourcePeriod = periodReader(note, sampleRate)
@@ -57,7 +55,14 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
   const weights = new Float32Array(end - start)
   const targetPeriod = periodReader(note, sampleRate)
   const roundedOriginal = Math.round(note.originalPitch)
-  const shift = note.pitch === roundedOriginal ? 0 : note.pitch - note.originalPitch
+  const tuneOffset = (note.tuneCents ?? 0) / 100
+  const baseTargetPitch = note.pitch + tuneOffset
+  const baseShift = (note.pitch === roundedOriginal && tuneOffset === 0)
+    ? 0
+    : baseTargetPitch - note.originalPitch
+  const slideSeconds = (note.slideMs ?? 0) / 1000
+  const startPitch = prevPitch ?? baseTargetPitch
+
   let nearest = 0
   let target = firstMark - firstPeriod
   while (target < end + sampleRate * 0.025) {
@@ -77,7 +82,17 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
         output[channel][index] += channels[channel][sourceCenter + offset] * weight
       }
     }
-    const vibrato = (note.vibrato / 100) * Math.sin(2 * Math.PI * 5.2 * (target / sampleRate - note.start))
+
+    const elapsed = Math.max(0, target / sampleRate - note.start)
+    let shift = baseShift
+    if (slideSeconds > 0.001 && prevPitch !== undefined && elapsed < slideSeconds) {
+      const t = clamp(elapsed / slideSeconds, 0, 1)
+      const smooth = t * t * (3 - 2 * t)
+      const currentTarget = startPitch + (baseTargetPitch - startPitch) * smooth
+      shift = currentTarget - note.originalPitch
+    }
+
+    const vibrato = (note.vibrato / 100) * Math.sin(2 * Math.PI * 5.2 * elapsed)
     target += period / 2 ** ((shift + vibrato) / 12)
   }
 
@@ -89,23 +104,53 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
   })
 }
 
-function renderRegion(track: AudioTrack, note: VocalNote, start: number, end: number) {
-  if (note.pitch === Math.round(note.originalPitch) && note.vibrato === 0) {
+function isEdited(note: VocalNote) {
+  return (
+    note.harmony ||
+    note.gain !== 0 ||
+    note.vibrato !== 0 ||
+    (note.tuneCents ?? 0) !== 0 ||
+    (note.slideMs ?? 0) > 0 ||
+    note.pitch !== Math.round(note.originalPitch)
+  )
+}
+
+function renderRegion(track: AudioTrack, note: VocalNote, start: number, end: number, prevPitch?: number) {
+  if (
+    note.pitch === Math.round(note.originalPitch) &&
+    note.vibrato === 0 &&
+    (note.tuneCents ?? 0) === 0 &&
+    ((note.slideMs ?? 0) === 0 || prevPitch === undefined)
+  ) {
     return track.channels.map(channel => channel.subarray(start, end))
   }
-  return shiftRegion(track, note, start, end)
+  return shiftRegion(track, note, start, end, prevPitch)
 }
 
 export function renderMix(track: AudioTrack, notes: VocalNote[]): AudioTrack {
   const { channels, sampleRate } = track
-  const edits = notes.filter(note => note.harmony || note.gain !== 0 || note.vibrato !== 0 || note.pitch !== Math.round(note.originalPitch))
+  const edits = notes.filter(isEdited)
   if (!edits.length) return track
+
+  const sortedLead = notes.filter(n => !n.harmony).slice().sort((a, b) => a.start - b.start)
+  const sortedHarmony = notes.filter(n => n.harmony).slice().sort((a, b) => a.start - b.start)
+
+  const prevPitchById = new Map<string, number>()
+  for (let i = 1; i < sortedLead.length; i += 1) {
+    const prev = sortedLead[i - 1]
+    prevPitchById.set(sortedLead[i].id, prev.pitch + (prev.tuneCents ?? 0) / 100)
+  }
+  for (let i = 1; i < sortedHarmony.length; i += 1) {
+    const prev = sortedHarmony[i - 1]
+    prevPitchById.set(sortedHarmony[i].id, prev.pitch + (prev.tuneCents ?? 0) / 100)
+  }
+
   const output = channels.map(channel => channel.slice())
   for (const note of edits) {
     const start = Math.round(note.start * sampleRate)
     const end = Math.min(Math.round(note.end * sampleRate), channels[0].length)
     if (end <= start) continue
-    const rendered = renderRegion(track, note, start, end)
+    const rendered = renderRegion(track, note, start, end, prevPitchById.get(note.id))
     const fade = Math.max(1, Math.min(Math.round(sampleRate * 0.008), (end - start) / 4))
     const gain = 10 ** (note.gain / 20)
     for (let channel = 0; channel < output.length; channel += 1) {
