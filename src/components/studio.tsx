@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
 import {
-  AudioLines, Check, CircleHelp, CopyPlus, CornerDownLeft, Download, FolderOpen, Headphones,
+  AudioLines, Check, CheckSquare, CircleHelp, CopyPlus, Crosshair, Download, FolderOpen, Headphones,
   Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
   SkipBack, SlidersHorizontal, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
 } from 'lucide-react'
@@ -15,8 +15,9 @@ import {
   decodeProject, detectTrack, downloadFile, encodeProject, encodeWav, fromAudioBuffer, MAX_AUDIO_BYTES,
 } from '@/lib/pitchroom/files'
 import {
-  clamp, MAX_PITCH, MIN_NOTE_SECONDS, MIN_PITCH, noteName, pitchFrequency, splitNote, trackDuration,
-  type AudioTrack, type VocalNote,
+  clamp, detectRhythm, MAX_PITCH, MIN_NOTE_SECONDS, MIN_PITCH, noteName, pitchFrequency,
+  ROOT_NAMES, SCALE_LABELS, snapPitchToScale, splitNote, trackDuration,
+  type AudioTrack, type ScaleMode, type VocalNote,
 } from '@/lib/pitchroom/model'
 import { usePlayback } from '@/lib/pitchroom/playback'
 import { renderMix, renderPreview } from '@/lib/pitchroom/render'
@@ -25,11 +26,18 @@ import './studio.css'
 
 type EditHistory = { past: VocalNote[][]; notes: VocalNote[]; future: VocalNote[][] }
 type Session = { name: string; track: AudioTrack | null; peaks: number[]; revision: number }
-type DragState = { id: string; pointer: number; startY: number; pitch: number; lastAudition: number }
+type DragState = {
+  id: string
+  ids: string[]
+  pointer: number
+  startY: number
+  delta: number
+  lastAudition: number
+}
 type Notice = { type: 'success' | 'error' | 'info'; message: string }
 
 const tools = [
-  { id: 'select', label: 'Select', icon: MousePointer2, title: 'Select or drag a note to change its pitch' },
+  { id: 'select', label: 'Select', icon: MousePointer2, title: 'Select or drag notes to change pitch' },
   { id: 'split', label: 'Split', icon: Scissors, title: 'Click where you want to split a note' },
   { id: 'harmony', label: 'Harmony', icon: CopyPlus, title: 'Click a note to add a harmony above it' },
 ] as const
@@ -37,7 +45,7 @@ const tools = [
 const zoomLevels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
 
 const toolTips: Record<StudioTool, string> = {
-  select: 'Drag a note up or down to change its pitch. Click a piano key to hear its sound.',
+  select: 'Drag a note up or down to change its pitch, or press and drag across empty space to select multiple notes.',
   split: 'Click anywhere inside a note to cut it into two independently editable pieces.',
   harmony: 'Click a note to add a quieter copy a major third above it. Drag the copy to choose a different pitch.',
 }
@@ -57,15 +65,20 @@ function durationText(seconds: number) {
 export function Studio() {
   const [history, setHistory] = useState<EditHistory>({ past: [], notes: demoNotes, future: [] })
   const [session, setSession] = useState<Session>({ name: DEMO_NAME, track: null, peaks: demoWaveform, revision: 0 })
-  const [selectedId, setSelectedId] = useState<string | null>(DEMO_SELECTED)
+  const [selectedIds, setSelectedIds] = useState<string[]>(DEMO_SELECTED ? [DEMO_SELECTED] : [])
   const [tool, setTool] = useState<StudioTool>('select')
+  const [setToMode, setSetToMode] = useState(false)
+  const [armedPitch, setArmedPitch] = useState<number | null>(null)
+  const [scaleRoot, setScaleRoot] = useState<number>(0)
+  const [scaleMode, setScaleMode] = useState<ScaleMode>('chromatic')
   const [previewEnabled, setPreviewEnabled] = useState(true)
   const [compareOriginal, setCompareOriginal] = useState(false)
   const [zoom, setZoom] = useState(1)
-  const [dragDisplay, setDragDisplay] = useState<{ id: string; pitch: number } | null>(null)
+  const [dragDisplay, setDragDisplay] = useState<{ ids: string[]; delta: number } | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState('')
   const [dropActive, setDropActive] = useState(false)
+
   const drag = useRef<DragState | null>(null)
   const demoTrack = useRef<AudioTrack | null>(null)
   const mix = useRef<{ source: AudioTrack; notes: VocalNote[]; track: AudioTrack } | null>(null)
@@ -73,10 +86,16 @@ export function Studio() {
   const loadedProject = useRef<HTMLInputElement>(null)
   const lastEdit = useRef<string | null>(null)
   const dropDepth = useRef(0)
+
   const audio = usePlayback()
   const notes = history.notes
-  const selected = notes.find(note => note.id === selectedId)
-  const shownPitch = dragDisplay?.pitch ?? selected?.pitch
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const selectedNotes = useMemo(() => notes.filter(note => selectedSet.has(note.id)), [notes, selectedSet])
+  const primarySelected = selectedNotes[0]
+  const activeDelta = dragDisplay?.delta ?? 0
+  const shownPitch = primarySelected ? clamp(primarySelected.pitch + activeDelta, MIN_PITCH, MAX_PITCH) : undefined
+
+  const rhythm = useMemo(() => detectRhythm(notes), [notes])
   const duration = session.track ? trackDuration(session.track) : DEMO_SECONDS
   const lowest = Math.min(64, ...notes.map(note => note.pitch))
   const highest = Math.max(74, ...notes.map(note => note.pitch))
@@ -159,22 +178,92 @@ export function Studio() {
     audio.pause()
     setCompareOriginal(false)
     lastEdit.current = null
-    setSelectedId(current => next.some(note => note.id === current) ? current : next[0]?.id ?? null)
+    setSelectedIds(current => {
+      const valid = current.filter(id => next.some(note => note.id === id))
+      return valid.length ? valid : next[0] ? [next[0].id] : []
+    })
     setHistory(direction === 'undo'
       ? { past: history.past.slice(0, -1), notes: next, future: [notes, ...history.future] }
       : { past: [...history.past, notes], notes: next, future: history.future.slice(1) })
   }
 
-  function replace(note: VocalNote, mergeKey?: string) {
-    commit(notes.map(item => item.id === note.id ? note : item), mergeKey)
+  function updateSelectedNotes(updater: (note: VocalNote) => VocalNote, mergeKey?: string) {
+    if (busy || !selectedSet.size) return
+    commit(notes.map(note => selectedSet.has(note.id) ? updater(note) : note), mergeKey)
+  }
+
+  function shiftSelectedBy(delta: number) {
+    if (busy || !selectedNotes.length || delta === 0) return
+    const nextNotes = notes.map(note =>
+      selectedSet.has(note.id)
+        ? { ...note, pitch: clamp(note.pitch + delta, MIN_PITCH, MAX_PITCH) }
+        : note,
+    )
+    commit(nextNotes)
+    if (previewEnabled && primarySelected) {
+      audition({ ...primarySelected, pitch: clamp(primarySelected.pitch + delta, MIN_PITCH, MAX_PITCH) })
+    }
   }
 
   function moveNote(note: VocalNote, pitch: number) {
     if (busy) return
-    const next = { ...note, pitch: clamp(pitch, MIN_PITCH, MAX_PITCH) }
-    if (next.pitch !== note.pitch) replace(next)
-    setSelectedId(note.id)
+    const clamped = clamp(pitch, MIN_PITCH, MAX_PITCH)
+    if (selectedSet.has(note.id) && selectedSet.size > 1) {
+      shiftSelectedBy(clamped - note.pitch)
+      return
+    }
+    const next = { ...note, pitch: clamped }
+    if (next.pitch !== note.pitch) {
+      commit(notes.map(item => item.id === note.id ? next : item))
+    }
+    setSelectedIds([note.id])
     if (previewEnabled) audition(next)
+  }
+
+  function selectAllNotes() {
+    if (busy || !notes.length) return
+    setSelectedIds(notes.map(note => note.id))
+    setNotice({ type: 'info', message: `Selected all ${notes.length} notes.` })
+  }
+
+  function handlePianoKey(pitch: number) {
+    void audio.auditionKey(pitch).catch(reportAudioError)
+    if (!setToMode) return
+
+    if (!selectedSet.size) {
+      setNotice({ type: 'info', message: 'Select one or more notes first, then tap a piano key twice to set them.' })
+      return
+    }
+
+    if (armedPitch !== pitch) {
+      setArmedPitch(pitch)
+      setNotice({ type: 'info', message: `Previewing ${noteName(pitch)}. Tap ${noteName(pitch)} again to set ${selectedSet.size} selected note(s) to ${noteName(pitch)}.` })
+      return
+    }
+
+    const clamped = clamp(pitch, MIN_PITCH, MAX_PITCH)
+    commit(notes.map(note => selectedSet.has(note.id) ? { ...note, pitch: clamped } : note))
+    setArmedPitch(null)
+    setSetToMode(false)
+    setNotice({ type: 'success', message: `Set ${selectedSet.size} note(s) to ${noteName(clamped)}.` })
+  }
+
+  function applyScaleSnap(root: number, mode: ScaleMode) {
+    if (busy || !notes.length) return
+    if (mode === 'chromatic') {
+      setNotice({ type: 'info', message: 'Choose a Major, Minor, or modal tonality to snap notes to that scale.' })
+      return
+    }
+    const targetAll = selectedSet.size === 0
+    const next = notes.map(note => {
+      if (!targetAll && !selectedSet.has(note.id)) return note
+      return { ...note, pitch: snapPitchToScale(note.pitch, root, mode) }
+    })
+    commit(next)
+    setNotice({
+      type: 'success',
+      message: `Snapped ${targetAll ? 'all' : selectedSet.size} note(s) to ${ROOT_NAMES[root]} ${SCALE_LABELS[mode]}.`,
+    })
   }
 
   function cut(note: VocalNote, time: number) {
@@ -186,15 +275,15 @@ export function Studio() {
     }
     setNotice(null)
     commit(notes.flatMap(item => item.id === note.id ? parts : [item]))
-    setSelectedId(parts[1].id)
+    setSelectedIds([parts[1].id])
   }
 
   function addHarmony(note: VocalNote) {
     if (busy) return
     const pitch = note.pitch + 4 <= MAX_PITCH ? note.pitch + 4 : note.pitch - 4
-    const copy = { ...note, id: crypto.randomUUID(), pitch, harmony: true, gain: -9 }
+    const copy = { ...note, id: crypto.randomUUID(), pitch, harmony: true, gain: -9, tuneCents: 0, slideMs: 0 }
     commit([...notes, copy])
-    setSelectedId(copy.id)
+    setSelectedIds([copy.id])
     setTool('select')
     if (previewEnabled) audition(copy)
   }
@@ -202,30 +291,58 @@ export function Studio() {
   function removeHarmony(note: VocalNote) {
     if (busy || !note.harmony) return
     commit(notes.filter(item => item.id !== note.id))
-    setSelectedId(notes.find(item => !item.harmony && item.start === note.start)?.id ?? null)
+    const fallback = notes.find(item => !item.harmony && item.start === note.start)?.id
+    setSelectedIds(fallback ? [fallback] : [])
   }
 
   function onNoteDown(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
     if (busy || event.button !== 0 || drag.current) return
+    event.stopPropagation()
     event.currentTarget.focus({ preventScroll: true })
     event.currentTarget.setPointerCapture(event.pointerId)
-    drag.current = { id: note.id, pointer: event.pointerId, startY: event.clientY, pitch: note.pitch, lastAudition: -Infinity }
-    setSelectedId(note.id)
+
+    let activeIds: string[]
+    if (event.shiftKey || event.metaKey || event.ctrlKey) {
+      activeIds = selectedSet.has(note.id)
+        ? selectedIds.filter(id => id !== note.id)
+        : [...selectedIds, note.id]
+      if (!activeIds.length) activeIds = [note.id]
+    } else if (selectedSet.has(note.id)) {
+      activeIds = selectedIds
+    } else {
+      activeIds = [note.id]
+    }
+
+    setSelectedIds(activeIds)
+    drag.current = {
+      id: note.id,
+      ids: activeIds,
+      pointer: event.pointerId,
+      startY: event.clientY,
+      delta: 0,
+      lastAudition: -Infinity,
+    }
   }
 
   function onNoteMove(event: PointerEvent<HTMLButtonElement>) {
     const gesture = drag.current
     if (!gesture || tool !== 'select' || event.pointerId !== gesture.pointer) return
-    const note = notes.find(item => item.id === gesture.id)
-    if (!note) return
-    const pitch = clamp(note.pitch + Math.round((gesture.startY - event.clientY) / ROW_HEIGHT), low, high)
-    if (pitch === gesture.pitch) return
-    gesture.pitch = pitch
-    setDragDisplay({ id: note.id, pitch })
+    const anchorNote = notes.find(item => item.id === gesture.id)
+    if (!anchorNote) return
+
+    const rawDelta = Math.round((gesture.startY - event.clientY) / ROW_HEIGHT)
+    const draggedNotes = notes.filter(n => gesture.ids.includes(n.id))
+    const minDelta = Math.max(...draggedNotes.map(n => low - n.pitch))
+    const maxDelta = Math.min(...draggedNotes.map(n => high - n.pitch))
+    const delta = clamp(rawDelta, minDelta, maxDelta)
+
+    if (delta === gesture.delta) return
+    gesture.delta = delta
+    setDragDisplay({ ids: gesture.ids, delta })
     if (audio.playing) audio.pause()
     if (previewEnabled && event.timeStamp - gesture.lastAudition >= 65) {
       gesture.lastAudition = event.timeStamp
-      audition({ ...note, pitch })
+      audition({ ...anchorNote, pitch: anchorNote.pitch + delta })
     }
   }
 
@@ -237,6 +354,7 @@ export function Studio() {
   function onNoteUp(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
     const gesture = drag.current
     if (!gesture || gesture.pointer !== event.pointerId || gesture.id !== note.id) return
+    const delta = gesture.delta
     clearDrag()
     if (tool === 'split') {
       const grid = event.currentTarget.parentElement
@@ -245,14 +363,16 @@ export function Studio() {
       cut(note, (event.clientX - bounds.left) / bounds.width * Number(grid.dataset.horizon))
     } else if (tool === 'harmony') {
       addHarmony(note)
-    } else {
-      moveNote(note, gesture.pitch)
+    } else if (delta !== 0) {
+      shiftSelectedBy(delta)
+    } else if (previewEnabled) {
+      audition(note)
     }
   }
 
   function onNoteClick(note: VocalNote) {
     if (busy) return
-    setSelectedId(note.id)
+    setSelectedIds([note.id])
     if (tool === 'split') cut(note, (note.start + note.end) / 2)
     else if (tool === 'harmony') addHarmony(note)
     else if (previewEnabled) audition(note)
@@ -293,13 +413,21 @@ export function Studio() {
       lastEdit.current = null
       setHistory({ past: [], notes: nextNotes, future: [] })
       setSession(previous => ({ name, track, peaks: waveform(track), revision: previous.revision + 1 }))
-      setSelectedId(nextNotes[0]?.id ?? null)
+      setSelectedIds(nextNotes[0] ? [nextNotes[0].id] : [])
+      setSetToMode(false)
+      setArmedPitch(null)
       setZoom(1)
       setTool('select')
       setCompareOriginal(false)
       audio.updatePosition(0)
+      const detected = detectRhythm(nextNotes)
       setNotice(nextNotes.length
-        ? { type: 'success', message: asProject ? 'Project opened.' : 'Ready to edit. Drag a note up or down to hear the change.' }
+        ? {
+            type: 'success',
+            message: asProject
+              ? `Project opened (${detected.bpm} BPM · ${detected.timeSignature}).`
+              : `Detected ${nextNotes.length} notes at ~${detected.bpm} BPM (${detected.timeSignature}).`,
+          }
         : { type: 'info', message: 'No stable notes found. Try importing a solo vocal with a clear melody.' })
     } catch (error) {
       setNotice({ type: 'error', message: error instanceof SyntaxError
@@ -348,18 +476,21 @@ export function Studio() {
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
     if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault()
+      selectAllNotes()
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault()
       traverseHistory(event.shiftKey ? 'redo' : 'undo')
     } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
       event.preventDefault()
       togglePlay()
-    } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && selected) {
+    } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && primarySelected) {
       const time = audio.currentTime()
-      if (time > selected.start + MIN_NOTE_SECONDS && time < selected.end - MIN_NOTE_SECONDS) {
-        cut(selected, time)
+      if (time > primarySelected.start + MIN_NOTE_SECONDS && time < primarySelected.end - MIN_NOTE_SECONDS) {
+        cut(primarySelected, time)
       } else {
-        cut(selected, (selected.start + selected.end) / 2)
+        cut(primarySelected, (primarySelected.start + primarySelected.end) / 2)
       }
     }
   })
@@ -369,6 +500,10 @@ export function Studio() {
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
   }, [])
+
+  const isMulti = selectedNotes.length > 1
+  const currentTuneCents = primarySelected?.tuneCents ?? 0
+  const currentSlideMs = primarySelected?.slideMs ?? 0
 
   return (
     <div className="pr-app">
@@ -437,24 +572,119 @@ export function Studio() {
               <div className="pr-track-icon"><AudioLines size={21} aria-hidden="true" /></div>
               <div className="pr-track-info">
                 <div className="pr-track-title"><h2 title={session.name}>{session.name}</h2>{!session.track && <span>Demo</span>}</div>
-                <p>{durationText(duration)}<span>·</span>{notes.length} {notes.length === 1 ? 'note' : 'notes'}</p>
+                <p>
+                  {durationText(duration)}
+                  <span>·</span>
+                  {notes.length} {notes.length === 1 ? 'note' : 'notes'}
+                  <span>·</span>
+                  <strong>{rhythm.bpm} BPM</strong>
+                  <span>·</span>
+                  <strong>{rhythm.timeSignature}</strong>
+                </p>
               </div>
-              <div className="pr-legend"><span><i />Lead vocal</span><span><i />Harmony</span></div>
+              <div className="pr-legend">
+                <span><i />Lead vocal</span>
+                <span><i />Harmony</span>
+                <span className="pr-legend-raw"><i />Detected pitch</span>
+              </div>
             </div>
 
-            <div className="pr-toolbar">
+            <div className="pr-toolbar pr-toolbar-wrap">
               <div className="pr-tools" role="group" aria-label="Editing tools">
                 {tools.map(({ id, label, icon: Icon, title }) => (
-                  <button type="button" className="pr-tool" disabled={!!busy} key={id} aria-pressed={tool === id} title={title} onClick={() => setTool(id)}>
+                  <button
+                    type="button" className="pr-tool" disabled={!!busy} key={id}
+                    aria-pressed={tool === id && !setToMode} title={title}
+                    onClick={() => {
+                      setTool(id)
+                      setSetToMode(false)
+                      setArmedPitch(null)
+                    }}
+                  >
                     <Icon size={16} aria-hidden="true" /><span>{label}</span>
                   </button>
                 ))}
               </div>
+
               <span className="pr-divider" aria-hidden="true" />
+
+              <div className="pr-tools" role="group" aria-label="Selection actions">
+                <button
+                  type="button" className="pr-tool" disabled={!!busy || !notes.length}
+                  title="Select all notes (Ctrl or ⌘ + A)" onClick={selectAllNotes}
+                >
+                  <CheckSquare size={15} aria-hidden="true" /><span>Select all</span>
+                </button>
+                <button
+                  type="button" className="pr-tool" disabled={!!busy || !notes.length}
+                  aria-pressed={setToMode}
+                  title="Tap a piano key once to preview its pitch, and a second time to set all selected notes to that note"
+                  onClick={() => {
+                    const next = !setToMode
+                    setSetToMode(next)
+                    setArmedPitch(null)
+                    if (next) {
+                      setTool('select')
+                      setNotice({
+                        type: 'info',
+                        message: selectedSet.size
+                          ? `Set-to mode active (${selectedSet.size} selected). Tap any piano key once to hear it, twice to apply.`
+                          : 'Select notes first (or click Select all), then tap any piano key twice.',
+                      })
+                    }
+                  }}
+                >
+                  <Crosshair size={15} aria-hidden="true" /><span>Set to</span>
+                </button>
+              </div>
+
+              <span className="pr-divider" aria-hidden="true" />
+
+              <div className="pr-scale-group" role="group" aria-label="Key and tonality snap">
+                <select
+                  className="pr-select" aria-label="Musical key root" disabled={!!busy}
+                  value={scaleRoot}
+                  onChange={event => {
+                    const nextRoot = Number(event.currentTarget.value)
+                    setScaleRoot(nextRoot)
+                    if (scaleMode !== 'chromatic') applyScaleSnap(nextRoot, scaleMode)
+                  }}
+                >
+                  {ROOT_NAMES.map((name, index) => (
+                    <option key={name} value={index}>{name}</option>
+                  ))}
+                </select>
+                <select
+                  className="pr-select" aria-label="Tonality scale" disabled={!!busy}
+                  value={scaleMode}
+                  onChange={event => {
+                    const nextMode = event.currentTarget.value as ScaleMode
+                    setScaleMode(nextMode)
+                    if (nextMode !== 'chromatic') applyScaleSnap(scaleRoot, nextMode)
+                  }}
+                >
+                  {(Object.keys(SCALE_LABELS) as ScaleMode[]).map(mode => (
+                    <option key={mode} value={mode}>{SCALE_LABELS[mode]}</option>
+                  ))}
+                </select>
+                {scaleMode !== 'chromatic' && (
+                  <button
+                    type="button" className="pr-tool pr-tool-snap" disabled={!!busy || !notes.length}
+                    title="Snap notes into the chosen key and tonality"
+                    onClick={() => applyScaleSnap(scaleRoot, scaleMode)}
+                  >
+                    Snap
+                  </button>
+                )}
+              </div>
+
+              <span className="pr-divider" aria-hidden="true" />
+
               <div className="pr-history" role="group" aria-label="Edit history">
                 <button type="button" className="pr-icon" aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)" disabled={!!busy || !history.past.length} onClick={() => traverseHistory('undo')}><Undo2 size={17} /></button>
                 <button type="button" className="pr-icon" aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)" disabled={!!busy || !history.future.length} onClick={() => traverseHistory('redo')}><Redo2 size={17} /></button>
               </div>
+
               <button type="button" className="pr-preview-toggle" role="switch" aria-checked={previewEnabled} aria-label="Preview on drag" onClick={() => setPreviewEnabled(!previewEnabled)}>
                 {previewEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
                 <span>Preview on drag</span><i aria-hidden="true" />
@@ -462,9 +692,10 @@ export function Studio() {
             </div>
 
             <StudioRoll
-              notes={notes} high={high} low={low} selectedId={selectedId} drag={dragDisplay}
+              notes={notes} high={high} low={low} selectedIds={selectedIds} drag={dragDisplay}
+              setToMode={setToMode} armedPitch={armedPitch}
               position={audio.position} playing={audio.playing} duration={duration} peaks={session.peaks} zoom={zoom} tool={tool} session={session.revision}
-              onSeek={seek} onPiano={pitch => void audio.auditionKey(pitch).catch(reportAudioError)}
+              onSeek={seek} onPiano={handlePianoKey} onSelectIds={setSelectedIds}
               onNoteDown={onNoteDown} onNoteMove={onNoteMove} onNoteUp={onNoteUp} onNoteCancel={clearDrag}
               onNoteClick={onNoteClick} onNoteArrow={(note, amount) => moveNote(note, note.pitch + amount)}
             />
@@ -503,45 +734,93 @@ export function Studio() {
           <aside className="pr-sidebar">
             <section className="pr-inspector pr-panel" aria-labelledby="pr-inspector-title">
               <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
-              {selected && shownPitch !== undefined
+              {primarySelected && shownPitch !== undefined
                 ? <div className="pr-inspector-body">
-                    <div className={'pr-selection' + (selected.harmony ? ' pr-selection-harmony' : '')}>
+                    <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')}>
                       <div>
-                        <p>{selected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}</p>
-                        <div className="pr-selection-pitch">{noteName(shownPitch)}</div>
-                        <div className="pr-selection-freq">{pitchFrequency(shownPitch).toFixed(1)} Hz</div>
+                        <p>{isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}</p>
+                        <div className="pr-selection-pitch">{isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}</div>
+                        <div className="pr-selection-freq">
+                          {isMulti
+                            ? `Lead: ${noteName(shownPitch)} (${pitchFrequency(shownPitch + currentTuneCents / 100).toFixed(1)} Hz)`
+                            : `${pitchFrequency(shownPitch + currentTuneCents / 100).toFixed(1)} Hz (${currentTuneCents >= 0 ? '+' : ''}${currentTuneCents} ct)`}
+                        </div>
                       </div>
-                      <button type="button" className="pr-note-sound" aria-label="Preview selected note" title="Preview selected note" onClick={() => audition({ ...selected, pitch: shownPitch })} disabled={!!busy}>
+                      <button
+                        type="button" className="pr-note-sound" aria-label="Preview selected note" title="Preview selected note"
+                        onClick={() => audition({ ...primarySelected, pitch: shownPitch })} disabled={!!busy}
+                      >
                         <Volume2 size={20} />
                       </button>
                     </div>
+
                     <div className="pr-fields">
                       <div className="pr-field">
-                        <div className="pr-field-head"><h3>Pitch</h3><span>{durationText(selected.end - selected.start)} long</span></div>
+                        <div className="pr-field-head">
+                          <h3>Pitch</h3>
+                          <span>{isMulti ? 'Transpose all' : `${durationText(primarySelected.end - primarySelected.start)} long`}</span>
+                        </div>
                         <div className="pr-stepper">
-                          <button type="button" aria-label="Lower pitch by one semitone" disabled={!!busy || shownPitch <= MIN_PITCH} onClick={() => moveNote(selected, shownPitch - 1)}><Minus size={16} /></button>
-                          <span>{noteName(shownPitch)}</span>
-                          <button type="button" aria-label="Raise pitch by one semitone" disabled={!!busy || shownPitch >= MAX_PITCH} onClick={() => moveNote(selected, shownPitch + 1)}><Plus size={16} /></button>
+                          <button
+                            type="button" aria-label="Lower pitch by one semitone"
+                            disabled={!!busy || shownPitch <= MIN_PITCH}
+                            onClick={() => isMulti ? shiftSelectedBy(-1) : moveNote(primarySelected, shownPitch - 1)}
+                          >
+                            <Minus size={16} />
+                          </button>
+                          <span>{isMulti ? `${noteName(shownPitch)} (±1 st)` : noteName(shownPitch)}</span>
+                          <button
+                            type="button" aria-label="Raise pitch by one semitone"
+                            disabled={!!busy || shownPitch >= MAX_PITCH}
+                            onClick={() => isMulti ? shiftSelectedBy(1) : moveNote(primarySelected, shownPitch + 1)}
+                          >
+                            <Plus size={16} />
+                          </button>
                         </div>
                       </div>
-                      <EffectSlider id="pr-vibrato" label="Vibrato" value={selected.vibrato} min={0} max={100} unit="%" disabled={!!busy}
-                        change={value => replace({ ...selected, vibrato: value }, selected.id + '-vibrato')}
-                        done={() => { lastEdit.current = null }} />
-                      <EffectSlider id="pr-volume" label="Volume" value={selected.gain} min={-18} max={6} unit=" dB" disabled={!!busy}
-                        change={value => replace({ ...selected, gain: value }, selected.id + '-volume')}
-                        done={() => { lastEdit.current = null }} />
+
+                      {!dragDisplay && (
+                        <EffectSlider
+                          id="pr-tune-cents" label="Tune amount" value={currentTuneCents} min={-100} max={100} unit=" ct" disabled={!!busy}
+                          change={value => updateSelectedNotes(note => ({ ...note, tuneCents: value }), 'batch-tune')}
+                          done={() => { lastEdit.current = null }}
+                        />
+                      )}
+
+                      {isMulti && (
+                        <EffectSlider
+                          id="pr-slide-speed" label="Slide speed" value={currentSlideMs} min={0} max={500} unit=" ms" disabled={!!busy}
+                          change={value => updateSelectedNotes(note => ({ ...note, slideMs: value }), 'batch-slide')}
+                          done={() => { lastEdit.current = null }}
+                        />
+                      )}
+
+                      <EffectSlider
+                        id="pr-vibrato" label="Vibrato" value={primarySelected.vibrato} min={0} max={100} unit="%" disabled={!!busy}
+                        change={value => updateSelectedNotes(note => ({ ...note, vibrato: value }), 'batch-vibrato')}
+                        done={() => { lastEdit.current = null }}
+                      />
+
+                      <EffectSlider
+                        id="pr-volume" label="Volume" value={primarySelected.gain} min={-18} max={6} unit=" dB" disabled={!!busy}
+                        change={value => updateSelectedNotes(note => ({ ...note, gain: value }), 'batch-volume')}
+                        done={() => { lastEdit.current = null }}
+                      />
                     </div>
-                    <div className="pr-inspector-actions">
-                      <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(selected)}><CopyPlus size={17} />Add harmony</button>
-                      {selected.harmony && <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(selected)}>Remove harmony</button>}
-                    </div>
+
+                    {!isMulti && (
+                      <div className="pr-inspector-actions">
+                        <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}><CopyPlus size={17} />Add harmony</button>
+                        {primarySelected.harmony && <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(primarySelected)}>Remove harmony</button>}
+                      </div>
+                    )}
                   </div>
-                : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select a note to edit its pitch, vibrato, and volume.</p></div>}
+                : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, fine tune, slide speed, vibrato, and volume.</p></div>}
             </section>
 
             <section className="pr-tip" aria-label="Tool tip">
               <div className="pr-tip-icon"><MousePointer2 size={17} aria-hidden="true" /></div>
-              <div><h2>{tool === 'select' ? 'Try dragging a note' : tool === 'split' ? 'Split a note' : 'Build a harmony'}</h2><p>{toolTips[tool]}</p></div>
+              <div><h2>{tool === 'select' ? 'Try dragging or marquee-selecting' : tool === 'split' ? 'Split a note' : 'Build a harmony'}</h2><p>{toolTips[tool]}</p></div>
             </section>
           </aside>
         </div>
@@ -568,7 +847,7 @@ function EffectSlider({ id, label, value, min, max, unit, disabled, change, done
         className="pr-range" id={id} type="range" value={value} min={min} max={max} disabled={disabled}
         aria-valuetext={value + unit} onChange={event => change(Number(event.currentTarget.value))}
         onPointerDown={done} onPointerUp={done} onPointerCancel={done} onBlur={done} onKeyUp={done}
-        style={{ backgroundSize: (value - min) / (max - min) * 100 + '% 100%' }}
+        style={{ backgroundSize: ((value - min) / (max - min)) * 100 + '% 100%' }}
       />
     </div>
   )
@@ -587,11 +866,10 @@ function Guide() {
         </DialogHeader>
         <ol>
           <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection. Choose a recording up to 5 minutes long.</p></div></li>
-          <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Drag notes up or down</strong><p>Listen as the pitch changes. You can also focus a note and use the arrow keys or the pitch controls.</p></div></li>
-          <li><Scissors size={17} aria-hidden="true" /><div><strong>Split or add harmony</strong><p>Choose Split and click inside a note, or use Harmony to add a quieter copy at a higher pitch.</p></div></li>
-          <li><Save size={17} aria-hidden="true" /><div><strong>Save your work</strong><p>Save a Pitchroom project to keep editing later, or export the finished mix as a WAV.</p></div></li>
+          <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Select and edit notes</strong><p>Click a note, press and drag across empty space to box-select multiple notes, or click Select all.</p></div></li>
+          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note & Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key & Tonality to snap automatically.</p></div></li>
         </ol>
-        <DialogClose asChild><button type="button" className="pr-button pr-primary"><CornerDownLeft size={16} aria-hidden="true" />Back to studio</button></DialogClose>
+        <DialogClose asChild><button type="button" className="pr-button pr-primary">Start editing</button></DialogClose>
       </DialogContent>
     </Dialog>
   )
