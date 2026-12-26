@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "build": "vite build",
+    "deploy": "pnpm build && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "lint": "eslint .",
@@ -42,8 +43,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.1",
     "@eslint/js": "10.0.1",
-    "@netlify/vite-plugin-tanstack-start": "1.4.0",
     "@tailwindcss/vite": "4.3.3",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
@@ -61,7 +62,8 @@
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1",
     "vite": "8.3.5",
-    "vitest": "5.0.5"
+    "vitest": "5.0.5",
+    "wrangler": "^4.177.0"
   },
   "engines": {
     "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
