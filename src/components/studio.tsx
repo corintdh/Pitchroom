@@ -1035,6 +1035,32 @@ export function Studio() {
           .pr-about-card h3 { margin: 2px 0 0; font-weight: 700; font-size: 17px; color: #1e192b; }
           .pr-about-card p { margin: 0; font-size: 13.5px; line-height: 1.6; color: #645c73; }
           @media (max-width: 760px) { .pr-hero-actions, .pr-about-grid { grid-template-columns: 1fr; } }
+          .pr-footer {
+  max-width: 1040px;
+  margin: 24px auto 0;
+  padding: 20px 0 32px;
+  border-top: 1px solid #e5e0ee;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: #645c73;
+  font-size: 12.5px;
+}
+.pr-footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.pr-footer a {
+  color: #6841cf;
+  font-weight: 600;
+  text-decoration: none;
+}
+.pr-footer a:hover {
+  text-decoration: underline;
+}
         `}</style>
       </main>
     </div>
