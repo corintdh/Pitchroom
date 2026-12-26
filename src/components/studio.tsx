@@ -1,0 +1,598 @@
+'use client'
+
+import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
+import {
+  AudioLines, Check, CircleHelp, CopyPlus, CornerDownLeft, Download, FolderOpen, Headphones,
+  Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
+  SkipBack, SlidersHorizontal, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
+} from 'lucide-react'
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
+} from '@/components/ui/dialog'
+import { ROW_HEIGHT, StudioRoll, type StudioTool } from '@/components/studio-roll'
+import { DEMO_NAME, DEMO_SECONDS, DEMO_SELECTED, demoNotes, demoWaveform, makeDemoTrack, waveform } from '@/lib/pitchroom/demo'
+import {
+  decodeProject, detectTrack, downloadFile, encodeProject, encodeWav, fromAudioBuffer, MAX_AUDIO_BYTES,
+} from '@/lib/pitchroom/files'
+import {
+  clamp, MAX_PITCH, MIN_NOTE_SECONDS, MIN_PITCH, noteName, pitchFrequency, splitNote, trackDuration,
+  type AudioTrack, type VocalNote,
+} from '@/lib/pitchroom/model'
+import { usePlayback } from '@/lib/pitchroom/playback'
+import { renderMix, renderPreview } from '@/lib/pitchroom/render'
+import licenseUrl from '../../LICENSE?url&no-inline'
+import './studio.css'
+
+type EditHistory = { past: VocalNote[][]; notes: VocalNote[]; future: VocalNote[][] }
+type Session = { name: string; track: AudioTrack | null; peaks: number[]; revision: number }
+type DragState = { id: string; pointer: number; startY: number; pitch: number; lastAudition: number }
+type Notice = { type: 'success' | 'error' | 'info'; message: string }
+
+const tools = [
+  { id: 'select', label: 'Select', icon: MousePointer2, title: 'Select or drag a note to change its pitch' },
+  { id: 'split', label: 'Split', icon: Scissors, title: 'Click where you want to split a note' },
+  { id: 'harmony', label: 'Harmony', icon: CopyPlus, title: 'Click a note to add a harmony above it' },
+] as const
+
+const zoomLevels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
+
+const toolTips: Record<StudioTool, string> = {
+  select: 'Drag a note up or down to change its pitch. Click a piano key to hear its sound.',
+  split: 'Click anywhere inside a note to cut it into two independently editable pieces.',
+  harmony: 'Click a note to add a quieter copy a major third above it. Drag the copy to choose a different pitch.',
+}
+
+function clock(seconds: number) {
+  const centiseconds = Math.floor(seconds * 100 + 0.001)
+  const minutes = Math.floor(centiseconds / 6000)
+  const rest = Math.floor(centiseconds / 100) % 60
+  return [minutes, rest].map(value => String(value).padStart(2, '0')).join(':')
+    + '.' + String(centiseconds % 100).padStart(2, '0')
+}
+
+function durationText(seconds: number) {
+  return seconds < 60 ? seconds.toFixed(2) + ' s' : clock(seconds)
+}
+
+export function Studio() {
+  const [history, setHistory] = useState<EditHistory>({ past: [], notes: demoNotes, future: [] })
+  const [session, setSession] = useState<Session>({ name: DEMO_NAME, track: null, peaks: demoWaveform, revision: 0 })
+  const [selectedId, setSelectedId] = useState<string | null>(DEMO_SELECTED)
+  const [tool, setTool] = useState<StudioTool>('select')
+  const [previewEnabled, setPreviewEnabled] = useState(true)
+  const [compareOriginal, setCompareOriginal] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const [dragDisplay, setDragDisplay] = useState<{ id: string; pitch: number } | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [busy, setBusy] = useState('')
+  const [dropActive, setDropActive] = useState(false)
+  const drag = useRef<DragState | null>(null)
+  const demoTrack = useRef<AudioTrack | null>(null)
+  const mix = useRef<{ source: AudioTrack; notes: VocalNote[]; track: AudioTrack } | null>(null)
+  const loadedFile = useRef<HTMLInputElement>(null)
+  const loadedProject = useRef<HTMLInputElement>(null)
+  const lastEdit = useRef<string | null>(null)
+  const dropDepth = useRef(0)
+  const audio = usePlayback()
+  const notes = history.notes
+  const selected = notes.find(note => note.id === selectedId)
+  const shownPitch = dragDisplay?.pitch ?? selected?.pitch
+  const duration = session.track ? trackDuration(session.track) : DEMO_SECONDS
+  const lowest = Math.min(64, ...notes.map(note => note.pitch))
+  const highest = Math.max(74, ...notes.map(note => note.pitch))
+  const low = Math.max(MIN_PITCH, lowest - 4)
+  const high = Math.min(MAX_PITCH, highest + 3)
+
+  function getSource() {
+    if (session.track) return session.track
+    demoTrack.current ??= makeDemoTrack()
+    return demoTrack.current
+  }
+
+  function getMix() {
+    const source = getSource()
+    if (mix.current?.source !== source || mix.current.notes !== notes) {
+      mix.current = { source, notes, track: renderMix(source, notes) }
+    }
+    return mix.current.track
+  }
+
+  function reportAudioError() {
+    setNotice({ type: 'error', message: 'Audio playback could not start. Try pressing Play again.' })
+  }
+
+  function audition(note: VocalNote) {
+    try {
+      const preview = renderPreview(getSource(), note)
+      void audio.audition(preview).catch(reportAudioError)
+    } catch {
+      reportAudioError()
+    }
+  }
+
+  function togglePlay() {
+    if (busy) return
+    if (audio.playing) {
+      audio.pause()
+      return
+    }
+    try {
+      void audio.play(compareOriginal ? getSource() : getMix()).catch(reportAudioError)
+    } catch {
+      reportAudioError()
+    }
+  }
+
+  function seek(position: number) {
+    if (busy) return
+    if (!audio.playing || position >= duration) {
+      audio.pause()
+      audio.updatePosition(position)
+      return
+    }
+    void audio.play(compareOriginal ? getSource() : getMix(), position).catch(reportAudioError)
+  }
+
+  function compare() {
+    const next = !compareOriginal
+    setCompareOriginal(next)
+    if (audio.playing) {
+      void audio.play(next ? getSource() : getMix(), audio.currentTime()).catch(reportAudioError)
+    }
+  }
+
+  function commit(next: VocalNote[], mergeKey?: string) {
+    audio.pause()
+    setCompareOriginal(false)
+    const merge = mergeKey != null && mergeKey === lastEdit.current
+    lastEdit.current = mergeKey ?? null
+    setHistory(previous => ({
+      past: merge ? previous.past : [...previous.past.slice(-59), previous.notes],
+      notes: next,
+      future: [],
+    }))
+  }
+
+  function traverseHistory(direction: 'undo' | 'redo') {
+    const next = direction === 'undo' ? history.past.at(-1) : history.future[0]
+    if (!next || busy) return
+    audio.pause()
+    setCompareOriginal(false)
+    lastEdit.current = null
+    setSelectedId(current => next.some(note => note.id === current) ? current : next[0]?.id ?? null)
+    setHistory(direction === 'undo'
+      ? { past: history.past.slice(0, -1), notes: next, future: [notes, ...history.future] }
+      : { past: [...history.past, notes], notes: next, future: history.future.slice(1) })
+  }
+
+  function replace(note: VocalNote, mergeKey?: string) {
+    commit(notes.map(item => item.id === note.id ? note : item), mergeKey)
+  }
+
+  function moveNote(note: VocalNote, pitch: number) {
+    if (busy) return
+    const next = { ...note, pitch: clamp(pitch, MIN_PITCH, MAX_PITCH) }
+    if (next.pitch !== note.pitch) replace(next)
+    setSelectedId(note.id)
+    if (previewEnabled) audition(next)
+  }
+
+  function cut(note: VocalNote, time: number) {
+    if (busy) return
+    const parts = splitNote(note, time)
+    if (!parts) {
+      setNotice({ type: 'info', message: 'Choose a split point a little farther from the edge of the note.' })
+      return
+    }
+    setNotice(null)
+    commit(notes.flatMap(item => item.id === note.id ? parts : [item]))
+    setSelectedId(parts[1].id)
+  }
+
+  function addHarmony(note: VocalNote) {
+    if (busy) return
+    const pitch = note.pitch + 4 <= MAX_PITCH ? note.pitch + 4 : note.pitch - 4
+    const copy = { ...note, id: crypto.randomUUID(), pitch, harmony: true, gain: -9 }
+    commit([...notes, copy])
+    setSelectedId(copy.id)
+    setTool('select')
+    if (previewEnabled) audition(copy)
+  }
+
+  function removeHarmony(note: VocalNote) {
+    if (busy || !note.harmony) return
+    commit(notes.filter(item => item.id !== note.id))
+    setSelectedId(notes.find(item => !item.harmony && item.start === note.start)?.id ?? null)
+  }
+
+  function onNoteDown(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
+    if (busy || event.button !== 0 || drag.current) return
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = { id: note.id, pointer: event.pointerId, startY: event.clientY, pitch: note.pitch, lastAudition: -Infinity }
+    setSelectedId(note.id)
+  }
+
+  function onNoteMove(event: PointerEvent<HTMLButtonElement>) {
+    const gesture = drag.current
+    if (!gesture || tool !== 'select' || event.pointerId !== gesture.pointer) return
+    const note = notes.find(item => item.id === gesture.id)
+    if (!note) return
+    const pitch = clamp(note.pitch + Math.round((gesture.startY - event.clientY) / ROW_HEIGHT), low, high)
+    if (pitch === gesture.pitch) return
+    gesture.pitch = pitch
+    setDragDisplay({ id: note.id, pitch })
+    if (audio.playing) audio.pause()
+    if (previewEnabled && event.timeStamp - gesture.lastAudition >= 65) {
+      gesture.lastAudition = event.timeStamp
+      audition({ ...note, pitch })
+    }
+  }
+
+  function clearDrag() {
+    drag.current = null
+    setDragDisplay(null)
+  }
+
+  function onNoteUp(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
+    const gesture = drag.current
+    if (!gesture || gesture.pointer !== event.pointerId || gesture.id !== note.id) return
+    clearDrag()
+    if (tool === 'split') {
+      const grid = event.currentTarget.parentElement
+      if (!grid) return
+      const bounds = grid.getBoundingClientRect()
+      cut(note, (event.clientX - bounds.left) / bounds.width * Number(grid.dataset.horizon))
+    } else if (tool === 'harmony') {
+      addHarmony(note)
+    } else {
+      moveNote(note, gesture.pitch)
+    }
+  }
+
+  function onNoteClick(note: VocalNote) {
+    if (busy) return
+    setSelectedId(note.id)
+    if (tool === 'split') cut(note, (note.start + note.end) / 2)
+    else if (tool === 'harmony') addHarmony(note)
+    else if (previewEnabled) audition(note)
+  }
+
+  async function load(file: File, asProject: boolean) {
+    if (busy) return
+    if (file.size > MAX_AUDIO_BYTES) {
+      setNotice({ type: 'error', message: 'Choose a file under 150 MB.' })
+      return
+    }
+    audio.pause()
+    audio.stopPreview()
+    clearDrag()
+    setBusy(asProject ? 'Opening project…' : 'Detecting vocal notes…')
+    setNotice(null)
+    try {
+      let track: AudioTrack
+      let nextNotes: VocalNote[]
+      let name: string
+      if (asProject) {
+        const project = await decodeProject(file)
+        track = project.track
+        nextNotes = project.notes
+        name = project.name || 'Vocal project'
+      } else {
+        const context = await audio.context(false)
+        let decoded: AudioBuffer
+        try {
+          decoded = await context.decodeAudioData(await file.arrayBuffer())
+        } catch {
+          throw new Error('This audio could not be read. Try a WAV, MP3, M4A, or Ogg file.')
+        }
+        track = fromAudioBuffer(decoded)
+        nextNotes = await detectTrack(track)
+        name = file.name.replace(/\.[^.]+$/, '') || 'Vocal recording'
+      }
+      lastEdit.current = null
+      setHistory({ past: [], notes: nextNotes, future: [] })
+      setSession(previous => ({ name, track, peaks: waveform(track), revision: previous.revision + 1 }))
+      setSelectedId(nextNotes[0]?.id ?? null)
+      setZoom(1)
+      setTool('select')
+      setCompareOriginal(false)
+      audio.updatePosition(0)
+      setNotice(nextNotes.length
+        ? { type: 'success', message: asProject ? 'Project opened.' : 'Ready to edit. Drag a note up or down to hear the change.' }
+        : { type: 'info', message: 'No stable notes found. Try importing a solo vocal with a clear melody.' })
+    } catch (error) {
+      setNotice({ type: 'error', message: error instanceof SyntaxError
+        ? 'The project file is incomplete or damaged.'
+        : error instanceof Error ? error.message : 'The file could not be opened.' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  function chooseFile(event: ChangeEvent<HTMLInputElement>, asProject: boolean) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (file) void load(file, asProject)
+  }
+
+  function acceptDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault()
+    dropDepth.current = 0
+    setDropActive(false)
+    const file = event.dataTransfer.files[0]
+    if (file) void load(file, file.name.toLowerCase().endsWith('.pitchroom'))
+  }
+
+  function save() {
+    if (busy) return
+    try {
+      const project = encodeProject({ name: session.name, track: getSource(), notes })
+      downloadFile(project, session.name, '.pitchroom')
+      setNotice({ type: 'success', message: 'Project downloaded. Use Open project to continue editing it.' })
+    } catch {
+      setNotice({ type: 'error', message: 'The project could not be downloaded.' })
+    }
+  }
+
+  function exportAudio() {
+    if (busy) return
+    try {
+      downloadFile(encodeWav(getMix()), session.name + ' - tuned', '.wav')
+      setNotice({ type: 'success', message: 'Your tuned WAV was downloaded.' })
+    } catch {
+      setNotice({ type: 'error', message: 'The WAV could not be exported.' })
+    }
+  }
+
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
+    if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+      event.preventDefault()
+      traverseHistory(event.shiftKey ? 'redo' : 'undo')
+    } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
+      event.preventDefault()
+      togglePlay()
+    } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && selected) {
+      const time = audio.currentTime()
+      if (time > selected.start + MIN_NOTE_SECONDS && time < selected.end - MIN_NOTE_SECONDS) {
+        cut(selected, time)
+      } else {
+        cut(selected, (selected.start + selected.end) / 2)
+      }
+    }
+  })
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => handleShortcut(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
+
+  return (
+    <div className="pr-app">
+      <header className="pr-topbar">
+        <div className="pr-top-inner">
+          <div className="pr-brand">
+            <div className="pr-logo"><AudioLines size={21} strokeWidth={2.35} aria-hidden="true" /></div>
+            <span>Pitchroom<span className="pr-brand-period">.</span></span>
+            <span className="pr-open-source">OPEN SOURCE</span>
+          </div>
+          <div className="pr-file-actions">
+            <button type="button" className="pr-button pr-button-import" disabled={!!busy} onClick={() => loadedFile.current?.click()} title="Import audio" aria-label="Import audio">
+              <Upload size={16} aria-hidden="true" /><span>Import audio</span>
+            </button>
+            <button type="button" className="pr-button pr-button-open" disabled={!!busy} onClick={() => loadedProject.current?.click()} title="Open project" aria-label="Open project">
+              <FolderOpen size={17} aria-hidden="true" /><span>Open project</span>
+            </button>
+            <button type="button" className="pr-button pr-button-save" disabled={!!busy} onClick={save} title="Save project" aria-label="Save project">
+              <Save size={16} aria-hidden="true" /><span>Save project</span>
+            </button>
+            <button type="button" className="pr-button pr-primary" disabled={!!busy} onClick={exportAudio} title="Export WAV">
+              <Download size={16} aria-hidden="true" /><span>Export WAV</span>
+            </button>
+            <input ref={loadedFile} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.webm" onChange={event => chooseFile(event, false)} />
+            <input ref={loadedProject} type="file" hidden accept=".pitchroom" onChange={event => chooseFile(event, true)} />
+          </div>
+        </div>
+      </header>
+
+      <main
+        className="pr-main"
+        onDragEnter={event => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          dropDepth.current += 1
+          setDropActive(true)
+        }}
+        onDragOver={event => {
+          if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+        }}
+        onDragLeave={() => {
+          dropDepth.current = Math.max(0, dropDepth.current - 1)
+          if (!dropDepth.current) setDropActive(false)
+        }}
+        onDrop={acceptDrop}
+      >
+        <div className="pr-intro">
+          <div>
+            <h1>Vocal Studio</h1>
+            <p>Fine-tune your vocals, one note at a time.</p>
+          </div>
+          <Guide />
+        </div>
+
+        {(busy || notice) && (
+          <div className={'pr-notice pr-' + (busy ? 'info' : notice?.type)} role={notice?.type === 'error' && !busy ? 'alert' : 'status'}>
+            {notice?.type === 'success' && !busy ? <Check size={16} aria-hidden="true" /> : <AudioLines size={16} aria-hidden="true" />}
+            <span>{busy || notice?.message}</span>
+            {!busy && <button type="button" className="pr-icon" aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={16} /></button>}
+          </div>
+        )}
+
+        <div className="pr-workspace">
+          <section className="pr-editor pr-panel" aria-label="Track editor" aria-busy={!!busy}>
+            <div className="pr-trackbar">
+              <div className="pr-track-icon"><AudioLines size={21} aria-hidden="true" /></div>
+              <div className="pr-track-info">
+                <div className="pr-track-title"><h2 title={session.name}>{session.name}</h2>{!session.track && <span>Demo</span>}</div>
+                <p>{durationText(duration)}<span>·</span>{notes.length} {notes.length === 1 ? 'note' : 'notes'}</p>
+              </div>
+              <div className="pr-legend"><span><i />Lead vocal</span><span><i />Harmony</span></div>
+            </div>
+
+            <div className="pr-toolbar">
+              <div className="pr-tools" role="group" aria-label="Editing tools">
+                {tools.map(({ id, label, icon: Icon, title }) => (
+                  <button type="button" className="pr-tool" disabled={!!busy} key={id} aria-pressed={tool === id} title={title} onClick={() => setTool(id)}>
+                    <Icon size={16} aria-hidden="true" /><span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <span className="pr-divider" aria-hidden="true" />
+              <div className="pr-history" role="group" aria-label="Edit history">
+                <button type="button" className="pr-icon" aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)" disabled={!!busy || !history.past.length} onClick={() => traverseHistory('undo')}><Undo2 size={17} /></button>
+                <button type="button" className="pr-icon" aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)" disabled={!!busy || !history.future.length} onClick={() => traverseHistory('redo')}><Redo2 size={17} /></button>
+              </div>
+              <button type="button" className="pr-preview-toggle" role="switch" aria-checked={previewEnabled} aria-label="Preview on drag" onClick={() => setPreviewEnabled(!previewEnabled)}>
+                {previewEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
+                <span>Preview on drag</span><i aria-hidden="true" />
+              </button>
+            </div>
+
+            <StudioRoll
+              notes={notes} high={high} low={low} selectedId={selectedId} drag={dragDisplay}
+              position={audio.position} playing={audio.playing} duration={duration} peaks={session.peaks} zoom={zoom} tool={tool} session={session.revision}
+              onSeek={seek} onPiano={pitch => void audio.auditionKey(pitch).catch(reportAudioError)}
+              onNoteDown={onNoteDown} onNoteMove={onNoteMove} onNoteUp={onNoteUp} onNoteCancel={clearDrag}
+              onNoteClick={onNoteClick} onNoteArrow={(note, amount) => moveNote(note, note.pitch + amount)}
+            />
+
+            {!notes.length && !busy && (
+              <div className="pr-no-notes">
+                <Music2 size={19} aria-hidden="true" />
+                <div><strong>No notes to edit</strong><p>Import a solo vocal with a clear melody to try again.</p></div>
+              </div>
+            )}
+
+            <div className="pr-transport">
+              <div className="pr-play-controls" role="group" aria-label="Playback">
+                <button className="pr-icon" type="button" aria-label="Back to start" title="Back to start" disabled={!!busy} onClick={() => {
+                  audio.pause()
+                  audio.updatePosition(0)
+                }}><SkipBack size={17} fill="currentColor" /></button>
+                <button type="button" className="pr-play" aria-label={audio.playing ? 'Pause' : 'Play'} title={audio.playing ? 'Pause' : 'Play (Space)'} disabled={!!busy} onClick={togglePlay}>
+                  {audio.playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
+                </button>
+              </div>
+              <div className="pr-time"><b>{clock(audio.position)}</b><span>/</span>{clock(duration)}</div>
+              <div className="pr-transport-end">
+                <button type="button" className="pr-compare" aria-pressed={compareOriginal} title="Listen to the original recording" disabled={!!busy} onClick={compare}><Headphones size={15} aria-hidden="true" /><span>Original</span></button>
+                <span className="pr-divider" aria-hidden="true" />
+                <div className="pr-zoom" role="group" aria-label="Timeline zoom">
+                  <ZoomIn size={16} className="pr-zoom-label" aria-hidden="true" />
+                  <button type="button" className="pr-icon" aria-label="Zoom out" onClick={() => setZoom(value => zoomLevels[Math.max(0, zoomLevels.indexOf(value) - 1)])} disabled={zoom === 1}><Minus size={14} /></button>
+                  <button type="button" className="pr-zoom-level" title="Reset zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+                  <button type="button" className="pr-icon" aria-label="Zoom in" onClick={() => setZoom(value => zoomLevels[Math.min(zoomLevels.length - 1, zoomLevels.indexOf(value) + 1)])} disabled={zoom === zoomLevels.at(-1)}><Plus size={14} /></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <aside className="pr-sidebar">
+            <section className="pr-inspector pr-panel" aria-labelledby="pr-inspector-title">
+              <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
+              {selected && shownPitch !== undefined
+                ? <div className="pr-inspector-body">
+                    <div className={'pr-selection' + (selected.harmony ? ' pr-selection-harmony' : '')}>
+                      <div>
+                        <p>{selected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}</p>
+                        <div className="pr-selection-pitch">{noteName(shownPitch)}</div>
+                        <div className="pr-selection-freq">{pitchFrequency(shownPitch).toFixed(1)} Hz</div>
+                      </div>
+                      <button type="button" className="pr-note-sound" aria-label="Preview selected note" title="Preview selected note" onClick={() => audition({ ...selected, pitch: shownPitch })} disabled={!!busy}>
+                        <Volume2 size={20} />
+                      </button>
+                    </div>
+                    <div className="pr-fields">
+                      <div className="pr-field">
+                        <div className="pr-field-head"><h3>Pitch</h3><span>{durationText(selected.end - selected.start)} long</span></div>
+                        <div className="pr-stepper">
+                          <button type="button" aria-label="Lower pitch by one semitone" disabled={!!busy || shownPitch <= MIN_PITCH} onClick={() => moveNote(selected, shownPitch - 1)}><Minus size={16} /></button>
+                          <span>{noteName(shownPitch)}</span>
+                          <button type="button" aria-label="Raise pitch by one semitone" disabled={!!busy || shownPitch >= MAX_PITCH} onClick={() => moveNote(selected, shownPitch + 1)}><Plus size={16} /></button>
+                        </div>
+                      </div>
+                      <EffectSlider id="pr-vibrato" label="Vibrato" value={selected.vibrato} min={0} max={100} unit="%" disabled={!!busy}
+                        change={value => replace({ ...selected, vibrato: value }, selected.id + '-vibrato')}
+                        done={() => { lastEdit.current = null }} />
+                      <EffectSlider id="pr-volume" label="Volume" value={selected.gain} min={-18} max={6} unit=" dB" disabled={!!busy}
+                        change={value => replace({ ...selected, gain: value }, selected.id + '-volume')}
+                        done={() => { lastEdit.current = null }} />
+                    </div>
+                    <div className="pr-inspector-actions">
+                      <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(selected)}><CopyPlus size={17} />Add harmony</button>
+                      {selected.harmony && <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(selected)}>Remove harmony</button>}
+                    </div>
+                  </div>
+                : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select a note to edit its pitch, vibrato, and volume.</p></div>}
+            </section>
+
+            <section className="pr-tip" aria-label="Tool tip">
+              <div className="pr-tip-icon"><MousePointer2 size={17} aria-hidden="true" /></div>
+              <div><h2>{tool === 'select' ? 'Try dragging a note' : tool === 'split' ? 'Split a note' : 'Build a harmony'}</h2><p>{toolTips[tool]}</p></div>
+            </section>
+          </aside>
+        </div>
+
+        <footer className="pr-footer">
+          <span><ShieldCheck size={15} aria-hidden="true" /> Your audio stays on your device.</span>
+          <a href={licenseUrl} download="LICENSE.txt">Free and open source · MIT License</a>
+        </footer>
+
+        {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file or Pitchroom project</div>}
+      </main>
+    </div>
+  )
+}
+
+function EffectSlider({ id, label, value, min, max, unit, disabled, change, done }: {
+  id: string; label: string; value: number; min: number; max: number; unit: string; disabled: boolean
+  change: (value: number) => void; done: () => void
+}) {
+  return (
+    <div className="pr-field">
+      <div className="pr-field-head"><label htmlFor={id}>{label}</label><output htmlFor={id}>{value}{unit}</output></div>
+      <input
+        className="pr-range" id={id} type="range" value={value} min={min} max={max} disabled={disabled}
+        aria-valuetext={value + unit} onChange={event => change(Number(event.currentTarget.value))}
+        onPointerDown={done} onPointerUp={done} onPointerCancel={done} onBlur={done} onKeyUp={done}
+        style={{ backgroundSize: (value - min) / (max - min) * 100 + '% 100%' }}
+      />
+    </div>
+  )
+}
+
+function Guide() {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <button type="button" className="pr-button pr-guide-button"><CircleHelp size={17} aria-hidden="true" /><span>Quick guide</span></button>
+      </DialogTrigger>
+      <DialogContent className="pr-guide-dialog">
+        <DialogHeader>
+          <DialogTitle>Get started with Pitchroom</DialogTitle>
+          <DialogDescription>Try the demo melody or import a solo vocal.</DialogDescription>
+        </DialogHeader>
+        <ol>
+          <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection. Choose a recording up to 5 minutes long.</p></div></li>
+          <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Drag notes up or down</strong><p>Listen as the pitch changes. You can also focus a note and use the arrow keys or the pitch controls.</p></div></li>
+          <li><Scissors size={17} aria-hidden="true" /><div><strong>Split or add harmony</strong><p>Choose Split and click inside a note, or use Harmony to add a quieter copy at a higher pitch.</p></div></li>
+          <li><Save size={17} aria-hidden="true" /><div><strong>Save your work</strong><p>Save a Pitchroom project to keep editing later, or export the finished mix as a WAV.</p></div></li>
+        </ol>
+        <DialogClose asChild><button type="button" className="pr-button pr-primary"><CornerDownLeft size={16} aria-hidden="true" />Back to studio</button></DialogClose>
+      </DialogContent>
+    </Dialog>
+  )
+}
