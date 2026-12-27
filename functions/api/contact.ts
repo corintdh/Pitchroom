@@ -85,7 +85,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const safeName = escapeHtml(name)
     const safeEmail = escapeHtml(email)
     const safeTopic = escapeHtml(topic)
-    const safeMessage = escapeHtml(message).replace(/\n/g, '<br/>')
+    const replyUrl =
+      'https://usepitchroom.com' +
+      '/reply?to=' + encodeURIComponent(email) +
+      '&name=' + encodeURIComponent(name) +
+      '&subject=' + encodeURIComponent(`[Pitchroom ${topic}] ${name}`) +
+      '&original=' + encodeURIComponent(message.slice(0, 600))
 
     const adminHtml = buildEmailShell(
       `New ${safeTopic}`,
@@ -97,13 +102,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         </div>
         <div style="font-size:14.5px;line-height:1.65;color:#2b233d;">${safeMessage}</div>
         <div style="margin-top:20px;">
-  <a href="https://usepitchroom.com{encodeURIComponent(email)}&name=${encodeURIComponent(name)}&subject=${encodeURIComponent(`[Pitchroom ${topic}] ${name}`)}&original=${encodeURIComponent(message.slice(0, 600))}" style="display:inline-block;background:#6841cf;color:#ffffff;padding:10px 16px;border-radius:10px;font-size:13px;font-weight:700;text-decoration:none;">
-    Reply with Pitchroom Theme →
-  </a>
-</div>
+          <a href="${replyUrl}" style="display:inline-block;background:#6841cf;color:#ffffff;padding:11px 18px;border-radius:10px;font-size:13.5px;font-weight:700;text-decoration:none;">
+            Reply with Pitchroom Theme →
+          </a>
+        </div>
       `,
-      'Hit Reply in your email client to respond directly to this user.'
+      'Tap the button above to reply from support@usepitchroom.com with Pitchroom branding.'
     )
+
 
    const resendEndpoint = ['https://', 'api.', 'resend.com', '/emails'].join('')
 
