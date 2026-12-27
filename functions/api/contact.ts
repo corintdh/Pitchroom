@@ -48,13 +48,14 @@ function buildEmailShell(badge: string, heading: string, bodyHtml: string, foote
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
-    const body = await context.request.json<{
+    const raw = await context.request.text()
+    const body = JSON.parse(raw || '{}') as {
       name?: string
       email?: string
       topic?: string
       message?: string
       website?: string
-    }>()
+    }
 
     if (body.website) {
       return new Response(JSON.stringify({ ok: true }), {
@@ -74,7 +75,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       })
     }
 
-    const apiKey = context.env.RESEND_API_KEY
+    const apiKey = (context.env.RESEND_API_KEY || '').trim()
     if (!apiKey) {
       return new Response(JSON.stringify({ error: 'Email service is not configured yet.' }), {
         status: 500,
@@ -85,6 +86,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const safeName = escapeHtml(name)
     const safeEmail = escapeHtml(email)
     const safeTopic = escapeHtml(topic)
+    const safeMessage = escapeHtml(message).replace(/\n/g, '<br/>')
+
     const replyUrl =
       'https://usepitchroom.com' +
       '/reply?to=' + encodeURIComponent(email) +
@@ -110,8 +113,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       'Tap the button above to reply from support@usepitchroom.com with Pitchroom branding.'
     )
 
-
-   const resendEndpoint = ['https://', 'api.', 'resend.com', '/emails'].join('')
+    const resendEndpoint = ['https://', 'api.', 'resend.com', '/emails'].join('')
 
     const adminRes = await fetch(resendEndpoint, {
       method: 'POST',
@@ -129,7 +131,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     })
 
     if (!adminRes.ok) {
-      return new Response(JSON.stringify({ error: 'Failed to send message. Please try again.' }), {
+      const errText = await adminRes.text().catch(() => '')
+      return new Response(JSON.stringify({ error: `Resend error (${adminRes.status}): ${errText}` }), {
         status: 502,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -167,10 +170,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return new Response(JSON.stringify({ ok: true }), {
       headers: { 'Content-Type': 'application/json' },
     })
-  } catch {
-    return new Response(JSON.stringify({ error: 'Invalid request.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    })
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
+      {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    )
   }
 }
