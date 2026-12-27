@@ -9,6 +9,11 @@ import '../styles.css'
 const siteName = 'Pitchroom — Vocal Tuning Studio'
 const siteDescription = 'Tune vocals, sculpt pitch glides, snap to scales, and build harmonies in a free browser-based studio.'
 const shareImage = 'https://usepitchroom.com' + '/android-chrome-512x512.png'
+const googleFontsOrigin = 'https://' + 'fonts.' + 'googleapis.com'
+const googleStaticOrigin = 'https://' + 'fonts.' + 'gstatic.com'
+const googleFontsHref =
+  googleFontsOrigin +
+  '/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@700;800&display=swap'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -57,6 +62,19 @@ export const Route = createRootRoute({
       },
     ],
     links: [
+      {
+        rel: 'preconnect',
+        href: googleFontsOrigin,
+      },
+      {
+        rel: 'preconnect',
+        href: googleStaticOrigin,
+        crossOrigin: 'anonymous',
+      },
+      {
+        rel: 'stylesheet',
+        href: googleFontsHref,
+      },
       {
         rel: 'icon',
         href: '/favicon.ico',
