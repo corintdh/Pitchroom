@@ -998,7 +998,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                   <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
                   {primarySelected && shownPitch !== undefined
                     ? <div className="pr-inspector-body">
-                        <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')}>
+                        <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', borderRadius: 11, background: '#f8f6fc', border: '1px solid #ece6f6', marginBottom: 14 }}>
                           <div>
                             <p>{isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}</p>
                             <div className="pr-selection-pitch">{isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}</div>
@@ -1016,13 +1016,13 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                           </button>
                         </div>
 
-                        <div className="pr-fields">
+                     <div className="pr-fields" style={{ display: 'grid', gap: 14 }}>
                           <div className="pr-field">
                             <div className="pr-field-head">
                               <h3>Pitch</h3>
                               <span>{isMulti ? 'Transpose all' : `${durationText(primarySelected.end - primarySelected.start)} long`}</span>
                             </div>
-                            <div className="pr-stepper">
+                         <div className="pr-stepper" style={{ display: 'grid', gridTemplateColumns: '38px 1fr 38px', alignItems: 'center', height: 36, borderRadius: 9, border: '1px solid var(--pr-line)', background: 'var(--pr-paper)', overflow: 'hidden', textAlign: 'center', fontWeight: 700, marginBottom: 14 }}>
                               <button
                                 type="button" aria-label="Lower pitch by one semitone"
                                 disabled={!!busy || shownPitch <= MIN_PITCH}
