@@ -7,7 +7,7 @@ import { NotFoundPage } from '@/components/error-pages'
 import '../styles.css'
 
 const siteName = 'Pitchroom — Vocal Tuning Studio'
-const siteDescription = 'Tune vocals, hear pitch edits as you go, and build harmonies in a free, open-source studio.'
+const siteDescription = 'Tune vocals, sculpt pitch glides, snap to scales, and build harmonies in a free browser-based studio.'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -33,6 +33,10 @@ export const Route = createRootRoute({
       {
         property: 'og:description',
         content: siteDescription,
+      },
+      {
+        property: 'og:url',
+        content: 'https://usepitchroom.com',
       },
       {
         property: 'og:type',
