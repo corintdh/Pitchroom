@@ -1,6 +1,6 @@
 import { clamp, pitchFrequency, type AudioTrack, type VocalNote } from './model'
 
-function periodReader(note: VocalNote, sampleRate: number) {
+function pitchAtSample(note: VocalNote, sampleRate: number) {
   let point = 0
   return (sample: number) => {
     const time = sample / sampleRate
@@ -12,8 +12,13 @@ function periodReader(note: VocalNote, sampleRate: number) {
       const progress = clamp((time - left.time) / (right.time - left.time), 0, 1)
       pitch += (right.pitch - left.pitch) * progress
     }
-    return sampleRate / pitchFrequency(pitch)
+    return pitch
   }
+}
+
+function periodReader(note: VocalNote, sampleRate: number) {
+  const readPitch = pitchAtSample(note, sampleRate)
+  return (sample: number) => sampleRate / pitchFrequency(readPitch(sample))
 }
 
 function peakNear(samples: Float32Array, predicted: number, radius: number, polarity = 0) {
@@ -35,7 +40,8 @@ function peakNear(samples: Float32Array, predicted: number, radius: number, pola
 function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: number, prevPitch?: number) {
   const { channels, sampleRate } = track
   const reference = channels[0]
-  const sourcePeriod = periodReader(note, sampleRate)
+  const readPitch = pitchAtSample(note, sampleRate)
+  const sourcePeriod = (sample: number) => sampleRate / pitchFrequency(readPitch(sample))
   const firstPeriod = sourcePeriod(start)
   const firstMark = peakNear(reference, start, Math.round(firstPeriod / 2))
   const polarity = reference[firstMark] >= 0 ? 1 : -1
@@ -54,12 +60,8 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
   const output = channels.map(() => new Float32Array(end - start))
   const weights = new Float32Array(end - start)
   const targetPeriod = periodReader(note, sampleRate)
-  const roundedOriginal = Math.round(note.originalPitch)
-  const tuneOffset = (note.tuneCents ?? 0) / 100
-  const baseTargetPitch = note.pitch + tuneOffset
-  const baseShift = (note.pitch === roundedOriginal && tuneOffset === 0)
-    ? 0
-    : baseTargetPitch - note.originalPitch
+  const correction = clamp((note.tuneCents ?? 0) / 100, 0, 1)
+  const baseTargetPitch = note.pitch
   const slideSeconds = (note.slideMs ?? 0) / 1000
   const startPitch = prevPitch ?? baseTargetPitch
 
@@ -84,13 +86,17 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
     }
 
     const elapsed = Math.max(0, target / sampleRate - note.start)
-    let shift = baseShift
+    let currentTarget = baseTargetPitch
     if (slideSeconds > 0.001 && prevPitch !== undefined && elapsed < slideSeconds) {
       const t = clamp(elapsed / slideSeconds, 0, 1)
       const smooth = t * t * (3 - 2 * t)
-      const currentTarget = startPitch + (baseTargetPitch - startPitch) * smooth
-      shift = currentTarget - note.originalPitch
+      currentTarget = startPitch + (baseTargetPitch - startPitch) * smooth
     }
+
+    const instantOriginal = readPitch(target)
+    const naturalPitch = instantOriginal + (currentTarget - note.originalPitch)
+    const correctedPitch = naturalPitch + (currentTarget - naturalPitch) * correction
+    const shift = correctedPitch - instantOriginal
 
     const vibrato = (note.vibrato / 100) * Math.sin(2 * Math.PI * 5.2 * elapsed)
     target += period / 2 ** ((shift + vibrato) / 12)
@@ -109,7 +115,7 @@ function isEdited(note: VocalNote) {
     note.harmony ||
     note.gain !== 0 ||
     note.vibrato !== 0 ||
-    (note.tuneCents ?? 0) !== 0 ||
+    (note.tuneCents ?? 0) > 0 ||
     (note.slideMs ?? 0) > 0 ||
     note.pitch !== Math.round(note.originalPitch)
   )
@@ -119,7 +125,7 @@ function renderRegion(track: AudioTrack, note: VocalNote, start: number, end: nu
   if (
     note.pitch === Math.round(note.originalPitch) &&
     note.vibrato === 0 &&
-    (note.tuneCents ?? 0) === 0 &&
+    (note.tuneCents ?? 0) <= 0 &&
     ((note.slideMs ?? 0) === 0 || prevPitch === undefined)
   ) {
     return track.channels.map(channel => channel.subarray(start, end))
@@ -137,12 +143,10 @@ export function renderMix(track: AudioTrack, notes: VocalNote[]): AudioTrack {
 
   const prevPitchById = new Map<string, number>()
   for (let i = 1; i < sortedLead.length; i += 1) {
-    const prev = sortedLead[i - 1]
-    prevPitchById.set(sortedLead[i].id, prev.pitch + (prev.tuneCents ?? 0) / 100)
+    prevPitchById.set(sortedLead[i].id, sortedLead[i - 1].pitch)
   }
   for (let i = 1; i < sortedHarmony.length; i += 1) {
-    const prev = sortedHarmony[i - 1]
-    prevPitchById.set(sortedHarmony[i].id, prev.pitch + (prev.tuneCents ?? 0) / 100)
+    prevPitchById.set(sortedHarmony[i].id, sortedHarmony[i - 1].pitch)
   }
 
   const output = channels.map(channel => channel.slice())
