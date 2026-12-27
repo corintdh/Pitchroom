@@ -1,7 +1,7 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
-import { Layers, Sparkles } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Bookmark, Layers, Sparkles, Trash2 } from 'lucide-react'
 import { clamp, MAX_PITCH, MIN_PITCH, noteName, pitchFrequency, ROOT_NAMES, type VocalNote } from '@/lib/pitchroom/model'
 
 type ChordPreset = {
@@ -67,7 +67,10 @@ export type ResolvedChord = {
   fullLabel: string
   rootIndex: number
   intervals: number[]
+  bassIndex?: number
 }
+
+const SAVED_CHORDS_KEY = 'pitchroom.savedChords.v1'
 
 const ALL_CHORDS: ResolvedChord[] = ROOT_NAMES.flatMap((rootName, rootIndex) =>
   CHORD_TYPES.map(type => ({
@@ -88,40 +91,109 @@ function normalizeQuery(raw: string) {
     .toLowerCase()
 }
 
-function searchChords(query: string, anchorPitch?: number): ResolvedChord[] {
+function parseNoteToken(token: string): { rootIndex: number; rest: string } | null {
+  if (!token) return null
+  if (token.length >= 2 && (token[1] === 'b' || token[1] === '#')) {
+    const two = token.slice(0, 2)
+    if (two in ROOT_ALIASES) {
+      return { rootIndex: ROOT_ALIASES[two], rest: token.slice(2) }
+    }
+  }
+  if (token[0] in ROOT_ALIASES) {
+    return { rootIndex: ROOT_ALIASES[token[0]], rest: token.slice(1) }
+  }
+  return null
+}
+
+function buildSlashSuggestions(upperPart: string, bassPart: string): ResolvedChord[] {
+  const parsedUpper = parseNoteToken(upperPart)
+  if (!parsedUpper) return []
+
+  const matchingTypes = CHORD_TYPES.filter(t =>
+    t.symbol.toLowerCase().startsWith(parsedUpper.rest),
+  ).slice(0, 4)
+
+  const matchingBasses: number[] = []
+  if (!bassPart) {
+    // Suggest natural chord tones first as bass notes (5th, 3rd, 7th, etc.)
+    const baseType = matchingTypes[0] ?? CHORD_TYPES[0]
+    for (const semi of baseType.intervals) {
+      const idx = (parsedUpper.rootIndex + semi) % 12
+      if (idx !== parsedUpper.rootIndex && !matchingBasses.includes(idx)) {
+        matchingBasses.push(idx)
+      }
+    }
+    for (let i = 0; i < 12 && matchingBasses.length < 6; i += 1) {
+      if (i !== parsedUpper.rootIndex && !matchingBasses.includes(i)) matchingBasses.push(i)
+    }
+  } else {
+    const parsedBass = parseNoteToken(bassPart)
+    if (parsedBass && parsedBass.rest === '') {
+      matchingBasses.push(parsedBass.rootIndex)
+    } else {
+      ROOT_NAMES.forEach((rn, idx) => {
+        if (rn.toLowerCase().startsWith(bassPart)) matchingBasses.push(idx)
+      })
+    }
+  }
+
+  const rootName = ROOT_NAMES[parsedUpper.rootIndex]
+  const results: ResolvedChord[] = []
+  for (const type of matchingTypes) {
+    for (const bassIndex of matchingBasses) {
+      const bassName = ROOT_NAMES[bassIndex]
+      results.push({
+        id: `${rootName}${type.symbol}/${bassName}`,
+        name: `${rootName}${type.symbol}/${bassName}`,
+        fullLabel: `${rootName} ${type.label} over ${bassName} bass`,
+        rootIndex: parsedUpper.rootIndex,
+        intervals: type.intervals,
+        bassIndex,
+      })
+      if (results.length >= 8) return results
+    }
+  }
+  return results
+}
+
+function searchChords(query: string, anchorPitch?: number, savedChords: ResolvedChord[] = []): ResolvedChord[] {
   const clean = normalizeQuery(query)
 
   if (!clean) {
-    if (anchorPitch == null) return ALL_CHORDS.slice(0, 8)
+    if (anchorPitch == null) return [...savedChords, ...ALL_CHORDS].slice(0, 8)
     const rootIdx = ((anchorPitch % 12) + 12) % 12
-    return ALL_CHORDS.filter(c => c.rootIndex === rootIdx).slice(0, 8)
+    const rootMatches = ALL_CHORDS.filter(c => c.rootIndex === rootIdx).slice(0, 8)
+    return rootMatches
   }
 
-  let aliasPrefix = ''
-  let rest = clean
-  if (clean.length >= 2 && (clean[1] === 'b' || clean[1] === '#')) {
-    const two = clean.slice(0, 2)
-    if (two in ROOT_ALIASES) {
-      aliasPrefix = ROOT_NAMES[ROOT_ALIASES[two]].toLowerCase()
-      rest = clean.slice(2)
-    }
-  } else if (clean[0] in ROOT_ALIASES) {
-    aliasPrefix = ROOT_NAMES[ROOT_ALIASES[clean[0]]].toLowerCase()
-    rest = clean.slice(1)
+  if (clean.includes('/')) {
+    const [upperPart, bassPart = ''] = clean.split('/')
+    const slashResults = buildSlashSuggestions(upperPart, bassPart)
+    if (slashResults.length) return slashResults
   }
 
-  const normalizedSearch = aliasPrefix ? aliasPrefix + rest : clean
+  const parsed = parseNoteToken(clean)
+  const normalizedSearch = parsed ? ROOT_NAMES[parsed.rootIndex].toLowerCase() + parsed.rest : clean
 
-  const scored = ALL_CHORDS.map(chord => {
-    const nameLow = chord.name.toLowerCase()
-    const labelLow = chord.fullLabel.toLowerCase().replace(/\s+/g, '')
-    let score = 0
-    if (nameLow === normalizedSearch || labelLow === normalizedSearch) score = 100
-    else if (nameLow.startsWith(normalizedSearch)) score = 80 - (nameLow.length - normalizedSearch.length)
-    else if (labelLow.startsWith(normalizedSearch)) score = 65
-    else if (nameLow.includes(normalizedSearch) || labelLow.includes(normalizedSearch)) score = 40
-    return { chord, score }
+  const pool = [...savedChords, ...ALL_CHORDS]
+  const seen = new Set<string>()
+  const uniquePool = pool.filter(c => {
+    if (seen.has(c.id)) return false
+    seen.add(c.id)
+    return true
   })
+
+  const scored = uniquePool
+    .map(chord => {
+      const nameLow = chord.name.toLowerCase()
+      const labelLow = chord.fullLabel.toLowerCase().replace(/\s+/g, '')
+      let score = 0
+      if (nameLow === normalizedSearch || labelLow === normalizedSearch) score = 100
+      else if (nameLow.startsWith(normalizedSearch)) score = 80 - (nameLow.length - normalizedSearch.length)
+      else if (labelLow.startsWith(normalizedSearch)) score = 65
+      else if (nameLow.includes(normalizedSearch) || labelLow.includes(normalizedSearch)) score = 40
+      return { chord, score }
+    })
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || a.chord.name.length - b.chord.name.length)
 
@@ -136,13 +208,28 @@ function resolveRootPitch(anchorPitch: number, rootIndex: number): number {
   return rootPitch
 }
 
+function resolveVoicingPitches(anchorPitch: number, chord: ResolvedChord): number[] {
+  const rootPitch = resolveRootPitch(anchorPitch, chord.rootIndex)
+  const pitches: number[] = []
+
+  if (chord.bassIndex !== undefined) {
+    let bassPitch = Math.floor(rootPitch / 12) * 12 + chord.bassIndex
+    while (bassPitch >= rootPitch) bassPitch -= 12
+    pitches.push(clamp(bassPitch, MIN_PITCH, MAX_PITCH))
+  }
+
+  for (const semi of chord.intervals) {
+    const target = clamp(rootPitch + semi, MIN_PITCH, MAX_PITCH)
+    if (!pitches.includes(target)) pitches.push(target)
+  }
+  return pitches
+}
+
 export function buildChordNotes(selectedNotes: VocalNote[], chord: ResolvedChord): VocalNote[] {
   const created: VocalNote[] = []
   for (const base of selectedNotes) {
-    const rootPitch = resolveRootPitch(base.pitch, chord.rootIndex)
-
-    for (const semitones of chord.intervals) {
-      const targetPitch = clamp(rootPitch + semitones, MIN_PITCH, MAX_PITCH)
+    const voicing = resolveVoicingPitches(base.pitch, chord)
+    for (const targetPitch of voicing) {
       if (targetPitch === base.pitch) continue
       created.push({
         ...base,
@@ -150,7 +237,7 @@ export function buildChordNotes(selectedNotes: VocalNote[], chord: ResolvedChord
         pitch: targetPitch,
         harmony: true,
         gain: -8,
-        tuneCents: 0,
+        tuneCents: base.tuneCents ?? 0,
         slideMs: 0,
       })
     }
@@ -170,11 +257,47 @@ export function ChordHarmonizer({
   const [query, setQuery] = useState('')
   const [focused, setFocused] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [savedChords, setSavedChords] = useState<ResolvedChord[]>([])
   const audioCtxRef = useRef<AudioContext | null>(null)
   const lastPreviewRef = useRef<string | null>(null)
 
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(SAVED_CHORDS_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) setSavedChords(parsed)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+
+  function persistSavedChords(next: ResolvedChord[]) {
+    setSavedChords(next)
+    try {
+      window.localStorage.setItem(SAVED_CHORDS_KEY, JSON.stringify(next))
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function toggleSaveChord(chord: ResolvedChord) {
+    const exists = savedChords.some(c => c.id === chord.id)
+    if (exists) {
+      persistSavedChords(savedChords.filter(c => c.id !== chord.id))
+    } else {
+      persistSavedChords([chord, ...savedChords].slice(0, 24))
+    }
+  }
+
   const anchorPitch = selectedNotes[0]?.pitch
-  const matches = useMemo(() => searchChords(query, anchorPitch), [query, anchorPitch])
+  const matches = useMemo(
+    () => searchChords(query, anchorPitch, savedChords),
+    [query, anchorPitch, savedChords],
+  )
+  const topChord = matches[activeIndex] ?? matches[0]
+  const isTopSaved = !!topChord && savedChords.some(c => c.id === topChord.id)
 
   function playChordPreview(chord: ResolvedChord) {
     if (disabled || anchorPitch == null) return
@@ -182,18 +305,19 @@ export function ChordHarmonizer({
     lastPreviewRef.current = chord.id
 
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       if (!AudioCtx) return
       audioCtxRef.current ??= new AudioCtx()
       const ctx = audioCtxRef.current
       if (ctx.state === 'suspended') void ctx.resume()
 
-      const rootPitch = resolveRootPitch(anchorPitch, chord.rootIndex)
+      const voicing = resolveVoicingPitches(anchorPitch, chord)
       const now = ctx.currentTime
-      const perVoiceGain = Math.min(0.08, 0.26 / Math.max(1, chord.intervals.length))
+      const perVoiceGain = Math.min(0.08, 0.26 / Math.max(1, voicing.length))
 
-      chord.intervals.forEach((semi, idx) => {
-        const pitch = clamp(rootPitch + semi, MIN_PITCH, MAX_PITCH)
+      voicing.forEach((pitch, idx) => {
         const freq = pitchFrequency(pitch)
         const start = now + idx * 0.035
 
@@ -212,7 +336,7 @@ export function ChordHarmonizer({
         osc.stop(start + 0.68)
       })
     } catch {
-      // ignore audio autoplay restrictions
+      // ignore autoplay restrictions
     }
   }
 
@@ -223,6 +347,15 @@ export function ChordHarmonizer({
     setQuery(chord.name)
     setFocused(false)
     lastPreviewRef.current = null
+  }
+
+  function formatVoicingLabels(chord: ResolvedChord) {
+    const notes = chord.intervals.map(semi => ROOT_NAMES[(chord.rootIndex + semi) % 12])
+    if (chord.bassIndex !== undefined) {
+      const bassName = ROOT_NAMES[chord.bassIndex]
+      return `${bassName} / ${notes.join('·')}`
+    }
+    return notes.join(' · ')
   }
 
   return (
@@ -237,6 +370,64 @@ export function ChordHarmonizer({
         </output>
       </div>
 
+      {savedChords.length > 0 && selectedNotes.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
+          {savedChords.map(saved => (
+            <span
+              key={saved.id}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                borderRadius: 999,
+                background: 'var(--pr-lavender)',
+                border: '1px solid #dfd3f7',
+                overflow: 'hidden',
+              }}
+            >
+              <button
+                type="button"
+                disabled={disabled}
+                onMouseEnter={() => playChordPreview(saved)}
+                onMouseLeave={() => {
+                  lastPreviewRef.current = null
+                }}
+                onClick={() => apply(saved)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--pr-purple-dark)',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 7px 3px 9px',
+                  cursor: 'pointer',
+                }}
+                title={`Apply saved chord ${saved.name}`}
+              >
+                {saved.name}
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => toggleSaveChord(saved)}
+                aria-label={`Remove saved chord ${saved.name}`}
+                title="Remove saved chord"
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#887ba3',
+                  padding: '3px 7px 3px 2px',
+                  cursor: 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                <Trash2 size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       <div style={{ position: 'relative' }}>
         <input
           type="text"
@@ -244,7 +435,7 @@ export function ChordHarmonizer({
           value={query}
           placeholder={
             selectedNotes.length
-              ? `Type chord (e.g. ${noteName(anchorPitch ?? 60).replace(/\d+/, '')}maj7, Am9)...`
+              ? `Type chord (e.g. ${noteName(anchorPitch ?? 60).replace(/\d+/, '')}maj7, C/G, Am9)...`
               : 'Select a note first...'
           }
           onFocus={() => {
@@ -321,9 +512,6 @@ export function ChordHarmonizer({
           >
             {matches.map((chord, idx) => {
               const isHighlighted = idx === activeIndex
-              const notePreview = chord.intervals
-                .map(semi => ROOT_NAMES[(chord.rootIndex + semi) % 12])
-                .join(' · ')
               return (
                 <button
                   key={chord.id}
@@ -358,7 +546,7 @@ export function ChordHarmonizer({
                     <span style={{ fontSize: 10.5, color: 'var(--pr-muted)' }}>{chord.fullLabel}</span>
                   </span>
                   <span style={{ fontSize: 10.5, fontFamily: 'var(--pr-mono)', color: 'var(--pr-purple)' }}>
-                    {notePreview}
+                    {formatVoicingLabels(chord)}
                   </span>
                 </button>
               )
@@ -367,21 +555,40 @@ export function ChordHarmonizer({
         )}
       </div>
 
-      {selectedNotes.length > 0 && matches[0] && (
-        <button
-          type="button"
-          className="pr-button"
-          disabled={disabled}
-          onMouseEnter={() => playChordPreview(matches[0])}
-          onMouseLeave={() => {
-            lastPreviewRef.current = null
-          }}
-          onClick={() => apply(matches[0])}
-          style={{ width: '100%', height: 32, fontSize: 12 }}
-        >
-          <Sparkles size={13} style={{ color: 'var(--pr-purple)' }} />
-          <span>Harmonize as {matches[0].name}</span>
-        </button>
+      {selectedNotes.length > 0 && topChord && (
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button"
+            className="pr-button"
+            disabled={disabled}
+            onMouseEnter={() => playChordPreview(topChord)}
+            onMouseLeave={() => {
+              lastPreviewRef.current = null
+            }}
+            onClick={() => apply(topChord)}
+            style={{ flex: 1, height: 32, fontSize: 12 }}
+          >
+            <Sparkles size={13} style={{ color: 'var(--pr-purple)' }} />
+            <span>Harmonize as {topChord.name}</span>
+          </button>
+          <button
+            type="button"
+            className="pr-button"
+            disabled={disabled}
+            onClick={() => toggleSaveChord(topChord)}
+            title={isTopSaved ? 'Remove from saved chords' : 'Save chord for quick reuse'}
+            aria-label={isTopSaved ? 'Remove from saved chords' : 'Save chord'}
+            style={{
+              height: 32,
+              padding: '0 10px',
+              background: isTopSaved ? 'var(--pr-lavender)' : undefined,
+              color: isTopSaved ? 'var(--pr-purple-dark)' : undefined,
+              borderColor: isTopSaved ? '#d7c6f7' : undefined,
+            }}
+          >
+            <Bookmark size={13} fill={isTopSaved ? 'currentColor' : 'none'} />
+          </button>
+        </div>
       )}
     </div>
   )
