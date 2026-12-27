@@ -15,7 +15,7 @@ import {
   decodeProject, detectTrack, downloadFile, encodeProject, encodeWav, fromAudioBuffer, MAX_AUDIO_BYTES,
 } from '@/lib/pitchroom/files'
 import {
-  clamp, detectRhythm, MAX_PITCH, MIN_NOTE_SECONDS, MIN_PITCH, noteName, pitchFrequency,
+  clamp, detectKey, detectRhythm, MAX_PITCH, MIN_NOTE_SECONDS, MIN_PITCH, noteName, pitchFrequency,
   ROOT_NAMES, SCALE_LABELS, snapPitchToScale, splitNote, trackDuration,
   type AudioTrack, type ScaleMode, type VocalNote,
 } from '@/lib/pitchroom/model'
@@ -569,16 +569,22 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
       setTool('select')
       setCompareOriginal(false)
       audio.updatePosition(0)
-            setProjectId(crypto.randomUUID())
+      setProjectId(crypto.randomUUID())
       if (!hasSeenTutorial()) setTutorialOpen(true)
       setStarted(true)
       const detected = detectRhythm(nextNotes)
+      const detectedKey = detectKey(nextNotes)
+      if (detectedKey) {
+        setScaleRoot(detectedKey.root)
+        setScaleMode(detectedKey.mode)
+      }
+      const keyPart = detectedKey ? ` · Key: ${detectedKey.label}` : ''
       setNotice(nextNotes.length
         ? {
             type: 'success',
             message: asProject
-              ? `Project opened (${detected.bpm} BPM · ${detected.timeSignature}).`
-              : `Detected ${nextNotes.length} notes at ~${detected.bpm} BPM (${detected.timeSignature}).`,
+              ? `Project opened (${detected.bpm} BPM · ${detected.timeSignature}${keyPart}).`
+              : `Detected ${nextNotes.length} notes at ~${detected.bpm} BPM (${detected.timeSignature})${keyPart}.`,
           }
         : { type: 'info', message: 'No stable notes found. Try importing a solo vocal with a clear melody.' })
     } catch (error) {
