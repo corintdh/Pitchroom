@@ -63,16 +63,25 @@ function buildReplyEmail(recipientName: string, subject: string, replyHtml: stri
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
-    const body = await context.request.json<{
+    const raw = await context.request.text()
+    const body = JSON.parse(raw || '{}') as {
       secret?: string
       to?: string
       name?: string
       subject?: string
       message?: string
       original?: string
-    }>()
+    }
 
-    if (!context.env.ADMIN_REPLY_SECRET || body.secret !== context.env.ADMIN_REPLY_SECRET) {
+    const expectedSecret = (context.env.ADMIN_REPLY_SECRET || '').trim()
+    if (!expectedSecret) {
+      return new Response(JSON.stringify({ error: 'ADMIN_REPLY_SECRET is not set on this deployment yet.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    if ((body.secret || '').trim() !== expectedSecret) {
       return new Response(JSON.stringify({ error: 'Invalid admin password.' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
@@ -92,6 +101,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       })
     }
 
+    const apiKey = (context.env.RESEND_API_KEY || '').trim()
+    if (!apiKey) {
+      return new Response(JSON.stringify({ error: 'RESEND_API_KEY is missing.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
     const replyHtml = escapeHtml(message).replace(/\n/g, '<br/>')
     const html = buildReplyEmail(name, subject, replyHtml, original)
     const resendEndpoint = ['https://', 'api.', 'resend.com', '/emails'].join('')
@@ -99,7 +116,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const res = await fetch(resendEndpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${context.env.RESEND_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -112,7 +129,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     })
 
     if (!res.ok) {
-      return new Response(JSON.stringify({ error: 'Resend failed to deliver the reply.' }), {
+      const errText = await res.text().catch(() => '')
+      return new Response(JSON.stringify({ error: `Resend error (${res.status}): ${errText}` }), {
         status: 502,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -121,10 +139,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return new Response(JSON.stringify({ ok: true }), {
       headers: { 'Content-Type': 'application/json' },
     })
-  } catch {
-    return new Response(JSON.stringify({ error: 'Invalid request.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    })
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
+      {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    )
   }
 }
