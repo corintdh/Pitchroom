@@ -3,4 +3,4 @@ Allow: /
 Disallow: /reply
 Disallow: /api/
 
-Sitemap: https://usepitchroom.com
+Sitemap: https://usepitchroom.com/sitemap.xml
