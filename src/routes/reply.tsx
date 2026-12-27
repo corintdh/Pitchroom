@@ -49,42 +49,53 @@ function ReplyPage() {
     }
   }
 
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    minWidth: 0,
+    boxSizing: 'border-box',
+    height: 40,
+    padding: '0 12px',
+    borderRadius: 10,
+    border: '1px solid #d9d1ea',
+    fontSize: 16,
+  }
+
   return (
-    <div style={{ minHeight: '100vh', background: '#f5f2fa', padding: '32px 16px', fontFamily: 'system-ui, sans-serif', color: '#1b152a' }}>
-      <div style={{ maxWidth: 540, margin: '0 auto', background: '#fff', borderRadius: 18, border: '1px solid #e4ddf2', boxShadow: '0 16px 40px rgba(34,20,66,0.08)', overflow: 'hidden' }}>
-        <div style={{ background: 'linear-gradient(135deg,#764ce0 0%,#532cb5 100%)', padding: '22px 26px', color: '#fff', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <AudioLines size={22} />
-          <div>
+    <div style={{ minHeight: '100vh', background: '#f5f2fa', padding: '20px 14px', boxSizing: 'border-box', fontFamily: 'system-ui, sans-serif', color: '#1b152a' }}>
+      <div style={{ width: '100%', maxWidth: 540, margin: '0 auto', background: '#fff', borderRadius: 18, border: '1px solid #e4ddf2', boxShadow: '0 16px 40px rgba(34,20,66,0.08)', overflow: 'hidden', boxSizing: 'border-box' }}>
+        <div style={{ background: 'linear-gradient(135deg,#764ce0 0%,#532cb5 100%)', padding: '20px 20px', color: '#fff', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <AudioLines size={22} style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: 18 }}>Pitchroom<span style={{ color: '#d8c6ff' }}>.</span> Support Reply</div>
             <div style={{ fontSize: 12, opacity: 0.85 }}>Sends branded HTML email from support@usepitchroom.com</div>
           </div>
         </div>
 
-        <form onSubmit={handleSend} style={{ padding: '24px 26px', display: 'grid', gap: 13 }}>
+        <form onSubmit={handleSend} style={{ padding: '20px', display: 'grid', gap: 13, boxSizing: 'border-box' }}>
           <div style={{ display: 'grid', gap: 4 }}>
             <label style={{ fontSize: 12.5, fontWeight: 600 }}>Admin Reply Password</label>
-            <input type="password" required value={secret} onChange={e => setSecret(e.target.value)} placeholder="Your ADMIN_REPLY_SECRET" style={{ height: 38, padding: '0 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 14 }} />
+            <input type="password" required value={secret} onChange={e => setSecret(e.target.value)} placeholder="Your ADMIN_REPLY_SECRET" style={inputStyle} />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div style={{ display: 'grid', gap: 4 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
               <label style={{ fontSize: 12.5, fontWeight: 600 }}>Recipient Email</label>
-              <input type="email" required value={to} onChange={e => setTo(e.target.value)} placeholder="user@example.com" style={{ height: 38, padding: '0 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 14 }} />
+              <input type="email" required value={to} onChange={e => setTo(e.target.value)} placeholder="user@example.com" style={inputStyle} />
             </div>
-            <div style={{ display: 'grid', gap: 4 }}>
+            <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
               <label style={{ fontSize: 12.5, fontWeight: 600 }}>Recipient Name</label>
-              <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="Alex" style={{ height: 38, padding: '0 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 14 }} />
+              <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="Alex" style={inputStyle} />
             </div>
           </div>
 
           <div style={{ display: 'grid', gap: 4 }}>
             <label style={{ fontSize: 12.5, fontWeight: 600 }}>Subject</label>
-            <input type="text" required value={subject} onChange={e => setSubject(e.target.value)} placeholder="Re: Pitchroom Question" style={{ height: 38, padding: '0 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 14 }} />
+            <input type="text" required value={subject} onChange={e => setSubject(e.target.value)} placeholder="Re: Pitchroom Question" style={inputStyle} />
           </div>
 
           <div style={{ display: 'grid', gap: 4 }}>
             <label style={{ fontSize: 12.5, fontWeight: 600 }}>Your Branded Reply</label>
-            <textarea required rows={5} value={message} onChange={e => setMessage(e.target.value)} placeholder="Write your response here..." style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 14, fontFamily: 'inherit', resize: 'vertical' }} />
+            <textarea required rows={5} value={message} onChange={e => setMessage(e.target.value)} placeholder="Write your response here..." style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '10px 12px', borderRadius: 10, border: '1px solid #d9d1ea', fontSize: 16, fontFamily: 'inherit', resize: 'vertical' }} />
           </div>
 
           {status && (
@@ -93,7 +104,7 @@ function ReplyPage() {
             </div>
           )}
 
-          <button type="submit" disabled={sending} style={{ height: 42, borderRadius: 10, border: 'none', background: '#6841cf', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <button type="submit" disabled={sending} style={{ width: '100%', height: 44, borderRadius: 10, border: 'none', background: '#6841cf', color: '#fff', fontWeight: 700, fontSize: 15, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
             <Send size={16} />
             <span>{sending ? 'Sending...' : 'Send Pitchroom Reply'}</span>
           </button>
