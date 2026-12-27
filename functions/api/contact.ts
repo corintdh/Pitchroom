@@ -100,7 +100,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       'Hit Reply in your email client to respond directly to this user.'
     )
 
-    const resendEndpoint = ['https://', 'resend.com', '/emails'].join('')
+   const resendEndpoint = ['https://', 'api.', 'resend.com', '/emails'].join('')
 
     const adminRes = await fetch(resendEndpoint, {
       method: 'POST',
