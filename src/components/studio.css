@@ -811,3 +811,31 @@
 .pr-no-notes p {
   margin: 0;
 }
+.pr-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: #f8f6fc;
+  border: 1px solid #ece6f6;
+  color: var(--pr-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pr-empty svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--pr-lavender);
+  color: var(--pr-purple);
+  flex: none;
+  margin-top: 1px;
+}
+
+.pr-empty p {
+  margin: 0;
+}
