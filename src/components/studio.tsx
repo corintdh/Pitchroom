@@ -428,14 +428,12 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   }
 
   function removeHarmony(note: VocalNote) {
-      function deleteSelectedNotes() {
-    if (busy || !selectedSet.size) return
-    const count = selectedSet.size
-    const remaining = notes.filter(note => !selectedSet.has(note.id))
-    commit(remaining)
-    setSelectedIds([])
-    setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
+    if (busy || !note.harmony) return
+    commit(notes.filter(item => item.id !== note.id))
+    const fallback = notes.find(item => !item.harmony && item.start === note.start)?.id
+    setSelectedIds(fallback ? [fallback] : [])
   }
+
   function deleteSelectedNotes() {
     if (busy || !selectedSet.size) return
     const count = selectedSet.size
@@ -445,11 +443,6 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
   }
 
-    if (busy || !note.harmony) return
-    commit(notes.filter(item => item.id !== note.id))
-    const fallback = notes.find(item => !item.harmony && item.start === note.start)?.id
-    setSelectedIds(fallback ? [fallback] : [])
-  }
 
   function onNoteDown(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
     if (busy || event.button !== 0 || drag.current) return
