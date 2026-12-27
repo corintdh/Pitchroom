@@ -428,6 +428,15 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   }
 
   function removeHarmony(note: VocalNote) {
+      function deleteSelectedNotes() {
+    if (busy || !selectedSet.size) return
+    const count = selectedSet.size
+    const remaining = notes.filter(note => !selectedSet.has(note.id))
+    commit(remaining)
+    setSelectedIds([])
+    setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
+  }
+
     if (busy || !note.harmony) return
     commit(notes.filter(item => item.id !== note.id))
     const fallback = notes.find(item => !item.harmony && item.start === note.start)?.id
@@ -627,6 +636,9 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
       event.preventDefault()
       togglePlay()
+          } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSet.size > 0) {
+      event.preventDefault()
+      deleteSelectedNotes()
     } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && primarySelected) {
       const time = audio.currentTime()
       if (time > primarySelected.start + MIN_NOTE_SECONDS && time < primarySelected.end - MIN_NOTE_SECONDS) {
@@ -993,19 +1005,23 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                 </div>
               </section>
 
-              <aside className="pr-sidebar">
+                     <aside className="pr-sidebar">
                 <section className="pr-inspector pr-panel" aria-labelledby="pr-inspector-title">
                   <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
                   {primarySelected && shownPitch !== undefined
                     ? <div className="pr-inspector-body">
-                        <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', borderRadius: 11, background: '#f8f6fc', border: '1px solid #ece6f6', marginBottom: 14 }}>
+                        <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 14px', borderRadius: 11, background: '#f8f6fc', border: '1px solid #ece6f6', marginBottom: 14 }}>
                           <div>
-                            <p>{isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}</p>
-                            <div className="pr-selection-pitch">{isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}</div>
-                            <div className="pr-selection-freq">
+                            <p style={{ margin: '0 0 4px', font: '700 10px/1.1 var(--pr-mono)', letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--pr-muted)' }}>
+                              {isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}
+                            </p>
+                            <div className="pr-selection-pitch" style={{ font: '800 24px/1.1 var(--pr-display)', letterSpacing: '-0.5px', color: 'var(--pr-ink)' }}>
+                              {isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}
+                            </div>
+                            <div className="pr-selection-freq" style={{ marginTop: 5, font: '600 11.5px/1.2 var(--pr-mono)', color: 'var(--pr-purple)' }}>
                               {isMulti
-                                ? `Lead: ${noteName(shownPitch)} (${pitchFrequency(shownPitch + currentTuneCents / 100).toFixed(1)} Hz)`
-                                : `${pitchFrequency(shownPitch + currentTuneCents / 100).toFixed(1)} Hz (${currentTuneCents >= 0 ? '+' : ''}${currentTuneCents} ct)`}
+                                ? `Lead: ${noteName(shownPitch)} (${pitchFrequency(shownPitch).toFixed(1)} Hz)`
+                                : `${pitchFrequency(shownPitch).toFixed(1)} Hz · ${Math.max(0, Math.min(100, currentTuneCents))}% tuned`}
                             </div>
                           </div>
                           <button
@@ -1016,13 +1032,13 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                           </button>
                         </div>
 
-                     <div className="pr-fields" style={{ display: 'grid', gap: 14 }}>
+                        <div className="pr-fields" style={{ display: 'grid', gap: 14 }}>
                           <div className="pr-field">
                             <div className="pr-field-head">
                               <h3>Pitch</h3>
                               <span>{isMulti ? 'Transpose all' : `${durationText(primarySelected.end - primarySelected.start)} long`}</span>
                             </div>
-                         <div className="pr-stepper" style={{ display: 'grid', gridTemplateColumns: '38px 1fr 38px', alignItems: 'center', height: 36, borderRadius: 9, border: '1px solid var(--pr-line)', background: 'var(--pr-paper)', overflow: 'hidden', textAlign: 'center', fontWeight: 700, marginBottom: 14 }}>
+                            <div className="pr-stepper" style={{ display: 'grid', gridTemplateColumns: '38px 1fr 38px', alignItems: 'center', height: 36, borderRadius: 9, border: '1px solid var(--pr-line)', background: 'var(--pr-paper)', overflow: 'hidden', textAlign: 'center', fontWeight: 700, marginBottom: 4 }}>
                               <button
                                 type="button" aria-label="Lower pitch by one semitone"
                                 disabled={!!busy || shownPitch <= MIN_PITCH}
@@ -1043,7 +1059,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
 
                           {!dragDisplay && (
                             <EffectSlider
-                              id="pr-tune-cents" label="Tune amount" value={currentTuneCents} min={-100} max={100} unit=" ct" disabled={!!busy}
+                              id="pr-tune-cents" label="Tune amount" value={Math.max(0, Math.min(100, currentTuneCents))} min={0} max={100} unit="%" disabled={!!busy}
                               change={value => updateSelectedNotes(note => ({ ...note, tuneCents: value }), 'batch-tune')}
                               done={() => { lastEdit.current = null }}
                             />
@@ -1070,30 +1086,61 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                           />
                         </div>
 
-                        {!isMulti && (
-                          <div className="pr-inspector-actions">
-                            <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}><CopyPlus size={17} />Add harmony</button>
-                            {primarySelected.harmony && <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(primarySelected)}>Remove harmony</button>}
-                          </div>
-                        )}
+                        <div className="pr-inspector-actions" style={{ display: 'grid', gap: 8, marginTop: 14 }}>
+                          {!isMulti && (
+                            <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}>
+                              <CopyPlus size={17} />Add harmony
+                            </button>
+                          )}
+                          {!isMulti && primarySelected.harmony && (
+                            <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(primarySelected)}>
+                              Remove harmony
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!!busy}
+                            onClick={deleteSelectedNotes}
+                            style={{
+                              width: '100%',
+                              height: 36,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 7,
+                              borderRadius: 9,
+                              border: '1px solid #f2c7cf',
+                              background: '#fff5f7',
+                              color: '#b4233c',
+                              font: '700 12.5px/1 var(--pr-display)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <X size={15} aria-hidden="true" />
+                            <span>{isMulti ? `Delete ${selectedNotes.length} notes` : 'Delete note'}</span>
+                          </button>
+                        </div>
+
+                        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--pr-line)' }}>
+                          <ChordHarmonizer
+                            selectedNotes={selectedNotes}
+                            disabled={!!busy}
+                            onApplyChord={(chord, newNotes) => {
+                              if (!newNotes.length) {
+                                setNotice({ type: 'info', message: `Selected note already matches ${chord.name}.` })
+                                return
+                              }
+                              commit([...notes, ...newNotes])
+                              setSelectedIds([...selectedIds, ...newNotes.map(n => n.id)])
+                              setNotice({
+                                type: 'success',
+                                message: `Harmonized ${selectedNotes.length} note(s) as ${chord.name} (+${newNotes.length} harmony notes).`,
+                              })
+                            }}
+                          />
+                        </div>
                       </div>
-                    : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, fine tune, slide speed, vibrato, and volume.</p></div>}
-                 <ChordHarmonizer
-                  selectedNotes={selectedNotes}
-                  disabled={!!busy}
-                  onApplyChord={(chord, newNotes) => {
-                    if (!newNotes.length) {
-                      setNotice({ type: 'info', message: `Selected note already matches ${chord.name}.` })
-                      return
-                    }
-                    commit([...notes, ...newNotes])
-                    setSelectedIds([...selectedIds, ...newNotes.map(n => n.id)])
-                    setNotice({
-                      type: 'success',
-                      message: `Harmonized ${selectedNotes.length} note(s) as ${chord.name} (+${newNotes.length} harmony notes).`,
-                    })
-                  }}
-                />
+                    : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, tune amount, vibrato, chords, and volume.</p></div>}
                 </section>
 
                 <section className="pr-tip" aria-label="Tool tip">
