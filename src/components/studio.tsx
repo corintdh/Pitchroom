@@ -25,6 +25,7 @@ import {
   hasSeenTutorial, RecentProjectsSection, TutorialButton, TutorialModal,
 } from '@/components/studio-extras'
 import { saveRecentProject, type SavedBrowserProject } from '@/lib/pitchroom/storage'
+import { ChordHarmonizer } from '@/components/chord-harmonizer'
 import licenseUrl from '../../LICENSE?url&no-inline'
 import './studio.css'
 
@@ -1077,6 +1078,22 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                         )}
                       </div>
                     : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, fine tune, slide speed, vibrato, and volume.</p></div>}
+                 <ChordHarmonizer
+                  selectedNotes={selectedNotes}
+                  disabled={!!busy}
+                  onApplyChord={(chord, newNotes) => {
+                    if (!newNotes.length) {
+                      setNotice({ type: 'info', message: `Selected note already matches ${chord.name}.` })
+                      return
+                    }
+                    commit([...notes, ...newNotes])
+                    setSelectedIds([...selectedIds, ...newNotes.map(n => n.id)])
+                    setNotice({
+                      type: 'success',
+                      message: `Harmonized ${selectedNotes.length} note(s) as ${chord.name} (+${newNotes.length} harmony notes).`,
+                    })
+                  }}
+                />
                 </section>
 
                 <section className="pr-tip" aria-label="Tool tip">
