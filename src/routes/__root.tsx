@@ -8,6 +8,7 @@ import '../styles.css'
 
 const siteName = 'Pitchroom — Vocal Tuning Studio'
 const siteDescription = 'Tune vocals, sculpt pitch glides, snap to scales, and build harmonies in a free browser-based studio.'
+const shareImage = 'https://usepitchroom.com' + '/android-chrome-512x512.png'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -39,19 +40,41 @@ export const Route = createRootRoute({
         content: 'https://usepitchroom.com',
       },
       {
+        property: 'og:image',
+        content: shareImage,
+      },
+      {
         property: 'og:type',
         content: 'website',
       },
       {
         name: 'twitter:card',
-        content: 'summary_large_image',
+        content: 'summary',
+      },
+      {
+        name: 'twitter:image',
+        content: shareImage,
       },
     ],
     links: [
       {
         rel: 'icon',
-        type: 'image/svg+xml',
-        href: '/favicon.svg',
+        href: '/favicon.ico',
+      },
+      {
+        rel: 'icon',
+        type: 'image/png',
+        sizes: '32x32',
+        href: '/favicon-32x32.png',
+      },
+      {
+        rel: 'apple-touch-icon',
+        sizes: '180x180',
+        href: '/apple-touch-icon.png',
+      },
+      {
+        rel: 'manifest',
+        href: '/site.webmanifest',
       },
     ],
   }),
