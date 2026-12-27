@@ -21,6 +21,10 @@ import {
 } from '@/lib/pitchroom/model'
 import { usePlayback } from '@/lib/pitchroom/playback'
 import { renderMix, renderPreview } from '@/lib/pitchroom/render'
+import {
+  hasSeenTutorial, RecentProjectsSection, TutorialButton, TutorialModal,
+} from '@/components/studio-extras'
+import { saveRecentProject, type SavedBrowserProject } from '@/lib/pitchroom/storage'
 import licenseUrl from '../../LICENSE?url&no-inline'
 import './studio.css'
 
@@ -133,7 +137,49 @@ export function Studio() {
       setContactSending(false)
     }
   }
+  const [projectId, setProjectId] = useState<string>(() => crypto.randomUUID())
+  const [recentRefresh, setRecentRefresh] = useState(0)
+  const [tutorialOpen, setTutorialOpen] = useState(false)
 
+  useEffect(() => {
+    if (!started || (!session.track && notes.length === 0)) return
+    const timer = window.setTimeout(() => {
+      void saveRecentProject({
+        id: projectId,
+        name: session.name,
+        updatedAt: Date.now(),
+        noteCount: notes.length,
+        track: session.track,
+        notes,
+      }).then(() => setRecentRefresh(n => n + 1))
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [started, projectId, session.name, session.track, notes])
+
+  function resumeRecent(item: SavedBrowserProject) {
+    if (busy) return
+    audio.pause()
+    audio.stopPreview()
+    clearDrag()
+    lastEdit.current = null
+    setProjectId(item.id)
+    setHistory({ past: [], notes: item.notes, future: [] })
+    setSession(prev => ({
+      name: item.name,
+      track: item.track,
+      peaks: item.track ? waveform(item.track) : EMPTY_PEAKS,
+      revision: prev.revision + 1,
+    }))
+    setSelectedIds(item.notes[0] ? [item.notes[0].id] : [])
+    setSetToMode(false)
+    setArmedPitch(null)
+    setZoom(1)
+    setTool('select')
+    setCompareOriginal(false)
+    audio.updatePosition(0)
+    setStarted(true)
+    setNotice({ type: 'success', message: `Resumed "${item.name}" from browser storage.` })
+  }
   const drag = useRef<DragState | null>(null)
   const silentTrack = useRef<AudioTrack | null>(null)
   const mix = useRef<{ source: AudioTrack; notes: VocalNote[]; track: AudioTrack } | null>(null)
@@ -191,6 +237,8 @@ export function Studio() {
     setTool('select')
     setCompareOriginal(false)
     audio.updatePosition(0)
+    setProjectId(crypto.randomUUID())
+if (!hasSeenTutorial()) setTutorialOpen(true)
     setStarted(true)
     setNotice({ type: 'info', message: 'Started a blank project. Import an audio file or drop one anywhere to detect notes.' })
   }
@@ -508,6 +556,8 @@ export function Studio() {
       setTool('select')
       setCompareOriginal(false)
       audio.updatePosition(0)
+            setProjectId(crypto.randomUUID())
+      if (!hasSeenTutorial()) setTutorialOpen(true)
       setStarted(true)
       const detected = detectRhythm(nextNotes)
       setNotice(nextNotes.length
@@ -719,7 +769,7 @@ export function Studio() {
                 <span>Drag and drop a <strong>WAV, MP3, M4A, Ogg</strong>, or <code>.pitchroom</code> file anywhere to jump straight in</span>
               </div>
             </section>
-
+            <RecentProjectsSection refreshSignal={recentRefresh} onResume={resumeRecent} />
             <section className="pr-about-section" aria-labelledby="pr-about-heading">
               <div className="pr-about-header">
                 <span className="pr-about-eyebrow">ABOUT PITCHROOM</span>
@@ -763,7 +813,10 @@ export function Studio() {
                 <h1>Vocal Studio</h1>
                 <p>Fine-tune your vocals, one note at a time.</p>
               </div>
-              <Guide />
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <TutorialButton onClick={() => setTutorialOpen(true)} />
+                <Guide />
+              </div>
             </div>
 
             <div className="pr-workspace">
@@ -1229,7 +1282,7 @@ export function Studio() {
             </div>
           </div>
         )}
-
+        <TutorialModal open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
         <style>{`
           .pr-brand-btn { background: transparent; border: 0; padding: 0; color: inherit; }
           .pr-toolbar-wrap { flex-wrap: wrap; }
