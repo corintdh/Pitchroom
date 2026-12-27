@@ -789,3 +789,25 @@
   line-height: 1.5;
   color: var(--pr-muted);
 }
+.pr-no-notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: #f8f6fc;
+  border: 1px solid #ece6f6;
+  color: var(--pr-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pr-no-notes svg {
+  color: var(--pr-purple);
+  flex: none;
+  margin-top: 2px;
+}
+
+.pr-no-notes p {
+  margin: 0;
+}
