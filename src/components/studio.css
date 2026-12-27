@@ -839,3 +839,31 @@
 .pr-empty p {
   margin: 0;
 }
+.pr-inspector > div:not(.pr-inspector-head):has(> svg):has(> p) {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: #f8f6fc;
+  border: 1px solid #ece6f6;
+  color: var(--pr-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pr-inspector > div:not(.pr-inspector-head):has(> svg):has(> p) > svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--pr-lavender);
+  color: var(--pr-purple);
+  flex: none;
+  margin-top: 1px;
+}
+
+.pr-inspector > div:not(.pr-inspector-head):has(> svg):has(> p) > p {
+  margin: 0;
+}
