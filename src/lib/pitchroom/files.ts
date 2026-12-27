@@ -1,11 +1,12 @@
 import {
-  clamp, MAX_PITCH, MAX_SECONDS, MIN_PITCH, trackDuration,
+  clamp, MAX_PITCH, MIN_PITCH,
   type AudioTrack, type VocalNote,
 } from './model'
 
 const signature = 'PITCHROOM/1\n'
 const headerSize = signature.length + 4
-export const MAX_AUDIO_BYTES = 150 * 1024 * 1024
+export const MAX_AUDIO_BYTES = 500 * 1024 * 1024
+const UNLIMITED_SECONDS = 86_400
 
 type Project = { name: string; track: AudioTrack; notes: VocalNote[] }
 
@@ -31,7 +32,7 @@ function between(value: unknown, min: number, max: number): value is number {
 }
 
 function validNotes(notes: unknown, duration: number): notes is VocalNote[] {
-  if (!Array.isArray(notes) || notes.length > 20_000) return false
+  if (!Array.isArray(notes) || notes.length > 200_000) return false
   const ids = new Set<string>()
   return notes.every((note: unknown) => {
     if (!isRecord(note) || typeof note.id !== 'string' || ids.has(note.id)
@@ -62,14 +63,14 @@ export async function decodeProject(file: File): Promise<Project> {
   }
   const metadataSize = view.getUint32(signature.length, true)
   const dataStart = headerSize + metadataSize
-  if (dataStart > buffer.byteLength || metadataSize > 18 * 1024 * 1024) {
+  if (dataStart > buffer.byteLength || metadataSize > 64 * 1024 * 1024) {
     throw new Error('The project file is incomplete or damaged.')
   }
   const metadata: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, headerSize, metadataSize)))
   if (!isRecord(metadata) || typeof metadata.name !== 'string'
     || !between(metadata.sampleRate, 8000, 96_000) || !Number.isInteger(metadata.sampleRate)
     || !between(metadata.channels, 1, 2) || !Number.isInteger(metadata.channels)
-    || !between(metadata.frames, 1, metadata.sampleRate * MAX_SECONDS) || !Number.isInteger(metadata.frames)
+    || !between(metadata.frames, 1, metadata.sampleRate * UNLIMITED_SECONDS) || !Number.isInteger(metadata.frames)
     || dataStart + metadata.frames * metadata.channels * 4 !== buffer.byteLength
     || !validNotes(metadata.notes, metadata.frames / metadata.sampleRate)) {
     throw new Error('The project file is incomplete or damaged.')
@@ -90,9 +91,7 @@ export function fromAudioBuffer(decoded: AudioBuffer): AudioTrack {
   const channels = Array.from({ length: Math.min(2, decoded.numberOfChannels) }, (_, index) =>
     decoded.getChannelData(index).slice(),
   )
-  const track = { sampleRate: decoded.sampleRate, channels }
-  if (trackDuration(track) > MAX_SECONDS) throw new Error('Choose a vocal recording that is 5 minutes or shorter.')
-  return track
+  return { sampleRate: decoded.sampleRate, channels }
 }
 
 export function detectTrack(track: AudioTrack): Promise<VocalNote[]> {
