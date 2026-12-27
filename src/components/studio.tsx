@@ -436,6 +436,14 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     setSelectedIds([])
     setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
   }
+  function deleteSelectedNotes() {
+    if (busy || !selectedSet.size) return
+    const count = selectedSet.size
+    const remaining = notes.filter(note => !selectedSet.has(note.id))
+    commit(remaining)
+    setSelectedIds([])
+    setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
+  }
 
     if (busy || !note.harmony) return
     commit(notes.filter(item => item.id !== note.id))
@@ -636,6 +644,9 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
       event.preventDefault()
       togglePlay()
+          } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSet.size > 0) {
+      event.preventDefault()
+      deleteSelectedNotes()
           } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSet.size > 0) {
       event.preventDefault()
       deleteSelectedNotes()
