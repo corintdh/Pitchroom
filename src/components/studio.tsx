@@ -142,7 +142,20 @@ export function Studio() {
   const [tutorialOpen, setTutorialOpen] = useState(false)
 
   useEffect(() => {
-    if (!started || (!session.track && notes.length === 0)) return
+    if (!started || (!session.track && history.notes.length === 0)) return
+    const timer = window.setTimeout(() => {
+      void saveRecentProject({
+        id: projectId,
+        name: session.name,
+        updatedAt: Date.now(),
+        noteCount: history.notes.length,
+        track: session.track,
+        notes: history.notes,
+      }).then(() => setRecentRefresh(n => n + 1))
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [started, projectId, session.name, session.track, history.notes])
+
     const timer = window.setTimeout(() => {
       void saveRecentProject({
         id: projectId,
