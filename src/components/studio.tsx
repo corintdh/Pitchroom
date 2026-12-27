@@ -156,18 +156,7 @@ export function Studio() {
     return () => window.clearTimeout(timer)
   }, [started, projectId, session.name, session.track, history.notes])
 
-    const timer = window.setTimeout(() => {
-      void saveRecentProject({
-        id: projectId,
-        name: session.name,
-        updatedAt: Date.now(),
-        noteCount: notes.length,
-        track: session.track,
-        notes,
-      }).then(() => setRecentRefresh(n => n + 1))
-    }, 600)
-    return () => window.clearTimeout(timer)
-  }, [started, projectId, session.name, session.track, notes])
+  
 
   function resumeRecent(item: SavedBrowserProject) {
     if (busy) return
