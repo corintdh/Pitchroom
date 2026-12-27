@@ -96,6 +96,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           <div><strong>Topic:</strong> ${safeTopic}</div>
         </div>
         <div style="font-size:14.5px;line-height:1.65;color:#2b233d;">${safeMessage}</div>
+        <div style="margin-top:20px;">
+  <a href="https://usepitchroom.com{encodeURIComponent(email)}&name=${encodeURIComponent(name)}&subject=${encodeURIComponent(`[Pitchroom ${topic}] ${name}`)}&original=${encodeURIComponent(message.slice(0, 600))}" style="display:inline-block;background:#6841cf;color:#ffffff;padding:10px 16px;border-radius:10px;font-size:13px;font-weight:700;text-decoration:none;">
+    Reply with Pitchroom Theme →
+  </a>
+</div>
       `,
       'Hit Reply in your email client to respond directly to this user.'
     )
