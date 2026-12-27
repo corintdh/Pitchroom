@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /reply
+Disallow: /api/
+
+Sitemap: https://usepitchroom.com
