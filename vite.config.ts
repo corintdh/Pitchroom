@@ -12,6 +12,10 @@ const config = defineConfig({
         enabled: true,
         crawlLinks: true,
       },
+      pages: [
+        { path: '/' },
+        { path: '/reply' },
+      ],
     }),
     viteReact(),
   ],
