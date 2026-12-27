@@ -68,10 +68,13 @@ const Waveform = memo(function Waveform({ peaks, width }: { peaks: number[]; wid
 })
 
 const Contour = memo(function Contour({ note }: { note: VocalNote }) {
+  const correction = Math.max(0, Math.min(100, note.tuneCents ?? 0)) / 100
+  const residual = 1 - correction
   const points = note.contour.map(({ time, pitch }) => {
-    const x = (time - note.start) / (note.end - note.start)
+    const x = (time - note.start) / Math.max(0.001, note.end - note.start)
     const vibrato = note.vibrato * Math.sin((time - note.start) * 2 * Math.PI * 5.2) / 100
-    const y = Math.max(3, Math.min(21, 12 - (pitch - note.originalPitch + vibrato) * 8))
+    const deviation = (pitch - note.originalPitch) * residual + vibrato
+    const y = Math.max(3, Math.min(21, 12 - deviation * 8))
     return (x * 100).toFixed(1) + ',' + y.toFixed(1)
   }).join(' ')
   return (
