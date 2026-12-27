@@ -9,11 +9,39 @@ import '../styles.css'
 const siteName = 'Pitchroom — Vocal Tuning Studio'
 const siteDescription = 'Tune vocals, sculpt pitch glides, snap to scales, and build harmonies in a free browser-based studio.'
 const shareImage = 'https://usepitchroom.com' + '/android-chrome-512x512.png'
+const instagramUrl = 'https://' + 'www.instagram.com' + '/usepitchroom/'
 const googleFontsOrigin = 'https://' + 'fonts.' + 'googleapis.com'
 const googleStaticOrigin = 'https://' + 'fonts.' + 'gstatic.com'
 const googleFontsHref =
   googleFontsOrigin +
   '/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@700;800&display=swap'
+
+const structuredData = JSON.stringify([
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: 'Pitchroom',
+    alternateName: 'usepitchroom',
+    url: 'https://usepitchroom.com',
+    logo: shareImage,
+    description:
+      'Free browser-based vocal pitch and harmony engine for vocalists, producers, and songwriters.',
+    sameAs: [instagramUrl],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: 'Pitchroom',
+    url: 'https://usepitchroom.com',
+    applicationCategory: 'MultimediaApplication',
+    operatingSystem: 'Any (Web Browser)',
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD',
+    },
+  },
+])
 
 export const Route = createRootRoute({
   head: () => ({
@@ -93,6 +121,12 @@ export const Route = createRootRoute({
       {
         rel: 'manifest',
         href: '/site.webmanifest',
+      },
+    ],
+    scripts: [
+      {
+        type: 'application/ld+json',
+        children: structuredData,
       },
     ],
   }),
