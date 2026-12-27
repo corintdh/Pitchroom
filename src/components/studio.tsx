@@ -89,6 +89,50 @@ export function Studio() {
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState('')
   const [dropActive, setDropActive] = useState(false)
+  const [contactOpen, setContactOpen] = useState(false)
+  const [contactName, setContactName] = useState('')
+  const [contactEmail, setContactEmail] = useState('')
+  const [contactTopic, setContactTopic] = useState('General Question')
+  const [contactMessage, setContactMessage] = useState('')
+  const [contactHoney, setContactHoney] = useState('')
+  const [contactSending, setContactSending] = useState(false)
+  const [contactStatus, setContactStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  async function handleContactSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (contactSending) return
+    setContactSending(true)
+    setContactStatus(null)
+    try {
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: contactName,
+          email: contactEmail,
+          topic: contactTopic,
+          message: contactMessage,
+          website: contactHoney,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setContactStatus({ type: 'err', text: data.error || 'Could not send message. Please try again.' })
+      } else {
+        setContactStatus({
+          type: 'ok',
+          text: 'Sent! Check your inbox for an automatic confirmation from support@usepitchroom.com.',
+        })
+        setContactName('')
+        setContactEmail('')
+        setContactMessage('')
+      }
+    } catch {
+      setContactStatus({ type: 'err', text: 'Network error. Please try again.' })
+    } finally {
+      setContactSending(false)
+    }
+  }
 
   const drag = useRef<DragState | null>(null)
   const silentTrack = useRef<AudioTrack | null>(null)
@@ -989,12 +1033,202 @@ export function Studio() {
           </>
         )}
 
-        <footer className="pr-footer">
+               <footer className="pr-footer">
           <span><ShieldCheck size={15} aria-hidden="true" /> Free to use for any project on the official site · No credit or payment required.</span>
-          <a href={licenseUrl} download="LICENSE.txt">License Terms · All Rights Reserved</a>
+          <span>
+            <button
+              type="button"
+              onClick={() => {
+                setContactStatus(null)
+                setContactOpen(true)
+              }}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: '#6841cf',
+                fontWeight: 600,
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              Contact &amp; Support
+            </button>
+            {' · '}
+            <a href={licenseUrl} download="LICENSE.txt">License Terms · All Rights Reserved</a>
+          </span>
         </footer>
 
+
         {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file or Pitchroom project</div>}
+        {contactOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Contact Pitchroom Support"
+            onClick={() => setContactOpen(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 80,
+              background: 'rgba(20, 17, 29, 0.5)',
+              backdropFilter: 'blur(4px)',
+              display: 'grid',
+              placeItems: 'center',
+              padding: 16,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: 480,
+                background: '#ffffff',
+                borderRadius: 18,
+                border: '1px solid rgba(34, 29, 46, 0.12)',
+                boxShadow: '0 24px 60px rgba(20, 17, 29, 0.22)',
+                padding: '24px 26px',
+                color: '#1b152a',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>Contact &amp; Support</h2>
+                <button
+                  type="button"
+                  onClick={() => setContactOpen(false)}
+                  aria-label="Close"
+                  style={{
+                    background: '#f3effa',
+                    border: 'none',
+                    borderRadius: 8,
+                    width: 30,
+                    height: 30,
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    color: '#4e465e',
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+              <p style={{ margin: '0 0 16px', fontSize: 13.5, color: '#615970', lineHeight: 1.5 }}>
+                Have a question, bug report, or feature idea? Send a message below or email{' '}
+                <a href="mailto:support@usepitchroom.com" style={{ color: '#6841cf', fontWeight: 600 }}>
+                  support@usepitchroom.com
+                </a>
+                .
+              </p>
+
+              <form onSubmit={handleContactSubmit} style={{ display: 'grid', gap: 12 }}>
+                <input
+                  type="text"
+                  name="website"
+                  value={contactHoney}
+                  onChange={(e) => setContactHoney(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  style={{ display: 'none' }}
+                />
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <label style={{ fontSize: 12.5, fontWeight: 600 }}>Your Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={contactName}
+                    onChange={(e) => setContactName(e.target.value)}
+                    placeholder="Alex"
+                    style={{
+                      height: 38,
+                      padding: '0 12px',
+                      borderRadius: 10,
+                      border: '1px solid #d9d1ea',
+                      fontSize: 14,
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <label style={{ fontSize: 12.5, fontWeight: 600 }}>Your Email</label>
+                  <input
+                    type="email"
+                    required
+                    value={contactEmail}
+                    onChange={(e) => setContactEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    style={{
+                      height: 38,
+                      padding: '0 12px',
+                      borderRadius: 10,
+                      border: '1px solid #d9d1ea',
+                      fontSize: 14,
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <label style={{ fontSize: 12.5, fontWeight: 600 }}>Topic</label>
+                  <select
+                    value={contactTopic}
+                    onChange={(e) => setContactTopic(e.target.value)}
+                    style={{
+                      height: 38,
+                      padding: '0 10px',
+                      borderRadius: 10,
+                      border: '1px solid #d9d1ea',
+                      fontSize: 14,
+                      background: '#fff',
+                    }}
+                  >
+                    <option>General Question</option>
+                    <option>Bug Report</option>
+                    <option>Feature Request</option>
+                    <option>Licensing / Press</option>
+                  </select>
+                </div>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <label style={{ fontSize: 12.5, fontWeight: 600 }}>Message</label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={contactMessage}
+                    onChange={(e) => setContactMessage(e.target.value)}
+                    placeholder="Tell us how we can help..."
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: '1px solid #d9d1ea',
+                      fontSize: 14,
+                      resize: 'vertical',
+                      fontFamily: 'inherit',
+                    }}
+                  />
+                </div>
+
+                {contactStatus && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      fontSize: 13,
+                      background: contactStatus.type === 'ok' ? '#eefaf5' : '#fef2f2',
+                      color: contactStatus.type === 'ok' ? '#166534' : '#991b1b',
+                      border: `1px solid ${contactStatus.type === 'ok' ? '#bbf7d0' : '#fecaca'}`,
+                    }}
+                  >
+                    {contactStatus.text}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={contactSending}
+                  className="pr-button pr-primary"
+                  style={{ width: '100%', justifyContent: 'center', height: 42, marginTop: 4 }}
+                >
+                  {contactSending ? 'Sending...' : 'Send Message'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
 
         <style>{`
           .pr-brand-btn { background: transparent; border: 0; padding: 0; color: inherit; }
