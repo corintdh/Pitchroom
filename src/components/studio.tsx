@@ -1034,7 +1034,43 @@ export function Studio() {
           .pr-about-icon { width: 42px; height: 42px; border-radius: 11px; background: #f1ebff; color: #6841cf; display: grid; place-items: center; }
           .pr-about-card h3 { margin: 2px 0 0; font-weight: 700; font-size: 17px; color: #1e192b; }
           .pr-about-card p { margin: 0; font-size: 13.5px; line-height: 1.6; color: #645c73; }
-          @media (max-width: 760px) { .pr-hero-actions, .pr-about-grid { grid-template-columns: 1fr; } }
+                    @media (max-width: 760px) {
+            html, body, .pr-app { overflow-x: hidden; max-width: 100%; }
+            .pr-top-inner {
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: 12px;
+              padding: 12px 14px;
+              height: auto;
+            }
+            .pr-brand { justify-content: center; }
+            .pr-file-actions {
+              display: flex;
+              flex-wrap: wrap;
+              justify-content: center;
+              gap: 8px;
+              width: 100%;
+            }
+            .pr-file-actions .pr-button {
+              flex: 1 1 auto;
+              min-width: 125px;
+              justify-content: center;
+              font-size: 12.5px;
+              padding: 0 10px;
+              height: 36px;
+            }
+            .pr-main { padding: 0 14px; }
+            .pr-landing { padding: 24px 0 28px; gap: 36px; }
+            .pr-hero-card { padding: 36px 18px 32px; border-radius: 18px; }
+            .pr-hero-pill { font-size: 9.5px; padding: 5px 11px; max-width: 100%; text-align: center; }
+            .pr-hero-subtitle { font-size: 14.5px; margin-bottom: 24px; }
+            .pr-hero-actions, .pr-about-grid { grid-template-columns: 1fr; width: 100%; }
+            .pr-hero-dropzone { flex-direction: column; text-align: center; padding: 12px 14px; font-size: 12px; }
+            .pr-about-header h2 { font-size: 24px; }
+            .pr-footer { flex-direction: column; text-align: center; justify-content: center; padding: 18px 14px 28px; }
+            .pr-footer span { justify-content: center; flex-wrap: wrap; }
+          }
           .pr-footer {
   max-width: 1040px;
   margin: 24px auto 0;
