@@ -55,7 +55,7 @@ const SCALE_INTERVALS: Record<ScaleMode, number[]> = {
 
 export const MIN_PITCH = 24
 export const MAX_PITCH = 96
-export const MAX_SECONDS = 300
+export const MAX_SECONDS = 86_400
 export const MIN_NOTE_SECONDS = 0.065
 
 export function noteName(pitch: number) {
@@ -89,6 +89,68 @@ export function snapPitchToScale(pitch: number, root: number, mode: ScaleMode): 
     }
   }
   return best
+}
+
+const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+function pearsonCorrelation(xs: number[], ys: number[]): number {
+  const n = xs.length
+  const meanX = xs.reduce((a, b) => a + b, 0) / n
+  const meanY = ys.reduce((a, b) => a + b, 0) / n
+  let num = 0
+  let denX = 0
+  let denY = 0
+  for (let i = 0; i < n; i += 1) {
+    const dx = xs[i] - meanX
+    const dy = ys[i] - meanY
+    num += dx * dy
+    denX += dx * dx
+    denY += dy * dy
+  }
+  const den = Math.sqrt(denX * denY)
+  return den > 0 ? num / den : -1
+}
+
+export function detectKey(notes: VocalNote[]): { root: number; mode: 'major' | 'minor'; label: string } | null {
+  const lead = notes.filter(n => !n.harmony).sort((a, b) => a.start - b.start)
+  if (!lead.length) return null
+
+  const weights = Array.from({ length: 12 }, () => 0)
+  for (let i = 0; i < lead.length; i += 1) {
+    const note = lead[i]
+    const pc = ((note.pitch % 12) + 12) % 12
+    const dur = Math.max(0.05, note.end - note.start)
+    // Give extra weight to the first and final notes (strong tonic cadence clues)
+    const edgeBonus = i === 0 || i === lead.length - 1 ? 1.35 : 1
+    weights[pc] += dur * edgeBonus
+  }
+
+  let bestRoot = 0
+  let bestMode: 'major' | 'minor' = 'major'
+  let bestScore = -Infinity
+
+  for (let root = 0; root < 12; root += 1) {
+    const rotated = Array.from({ length: 12 }, (_, step) => weights[(root + step) % 12])
+    const majScore = pearsonCorrelation(rotated, MAJOR_PROFILE)
+    if (majScore > bestScore) {
+      bestScore = majScore
+      bestRoot = root
+      bestMode = 'major'
+    }
+    const minScore = pearsonCorrelation(rotated, MINOR_PROFILE)
+    if (minScore > bestScore) {
+      bestScore = minScore
+      bestRoot = root
+      bestMode = 'minor'
+    }
+  }
+
+  return {
+    root: bestRoot,
+    mode: bestMode,
+    label: `${ROOT_NAMES[bestRoot]} ${bestMode === 'major' ? 'Major' : 'Minor'}`,
+  }
 }
 
 export function detectRhythm(notes: VocalNote[]): { bpm: number; timeSignature: string } {
