@@ -395,6 +395,7 @@ export function VocoderRoll({
             onPointerMove={onGridPointerMove}
             onPointerUp={finishInteraction}
             onPointerCancel={() => setInteraction(null)}
+            onLostPointerCapture={() => setInteraction(null)}
           >
             <div className="pr-grid-rows" aria-hidden="true">
               {pitches.map(pitch => (
@@ -496,4 +497,3 @@ export function VocoderRoll({
       </div>
     </div>
   )
-}
