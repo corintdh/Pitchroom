@@ -28,10 +28,13 @@ import {
   snapSeconds, type CarrierChordInput, type CarrierNote, type GridSubdivision,
 } from '@/lib/pitchroom/vocoder-notes'
 import {
+  formatChordVoicingLabels, SAVED_CHORDS_KEY, searchChordLibrary, type ResolvedChord,
+} from '@/lib/pitchroom/chord-library'
+import {
   hasSeenTutorial, RecentProjectsSection, TutorialButton, TutorialModal,
 } from '@/components/studio-extras'
 import { saveRecentProject, type SavedBrowserProject } from '@/lib/pitchroom/storage'
-import { ChordHarmonizer, type ResolvedChord } from '@/components/chord-harmonizer'
+import { ChordHarmonizer } from '@/components/chord-harmonizer'
 import licenseUrl from '../../LICENSE?url&no-inline'
 import './studio.css'
 
@@ -52,37 +55,23 @@ type Notice = { type: 'success' | 'error' | 'info'; message: string }
 const EMPTY_SECONDS = 16
 const MAX_EMPTY_SECONDS = 60
 const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
-const SAVED_CHORDS_KEY = 'pitchroom.savedChords.v1'
 
-const QUICK_CHORDS: CarrierChordInput[] = [
-  { name: 'C', rootIndex: 0, intervals: [0, 4, 7] },
-  { name: 'Cm', rootIndex: 0, intervals: [0, 3, 7] },
-  { name: 'Cmaj7', rootIndex: 0, intervals: [0, 4, 7, 11] },
-  { name: 'C7', rootIndex: 0, intervals: [0, 4, 7, 10] },
-  { name: 'Cmaj9', rootIndex: 0, intervals: [0, 4, 7, 11, 14] },
-  { name: 'Csus2', rootIndex: 0, intervals: [0, 2, 7] },
-  { name: 'Csus4', rootIndex: 0, intervals: [0, 5, 7] },
-  { name: 'Cadd9', rootIndex: 0, intervals: [0, 4, 7, 14] },
-  { name: 'Cdim', rootIndex: 0, intervals: [0, 3, 6] },
-  { name: 'Caug', rootIndex: 0, intervals: [0, 4, 8] },
-  { name: 'C/G', rootIndex: 0, intervals: [0, 4, 7], bassIndex: 7 },
-  { name: 'Dm', rootIndex: 2, intervals: [0, 3, 7] },
-  { name: 'Dm7', rootIndex: 2, intervals: [0, 3, 7, 10] },
-  { name: 'Dm9', rootIndex: 2, intervals: [0, 3, 7, 10, 14] },
-  { name: 'Em7', rootIndex: 4, intervals: [0, 3, 7, 10] },
-  { name: 'F', rootIndex: 5, intervals: [0, 4, 7] },
-  { name: 'Fmaj7', rootIndex: 5, intervals: [0, 4, 7, 11] },
-  { name: 'Fsus2', rootIndex: 5, intervals: [0, 2, 7] },
-  { name: 'G', rootIndex: 7, intervals: [0, 4, 7] },
-  { name: 'G7', rootIndex: 7, intervals: [0, 4, 7, 10] },
-  { name: 'Gsus4', rootIndex: 7, intervals: [0, 5, 7] },
-  { name: 'Am', rootIndex: 9, intervals: [0, 3, 7] },
-  { name: 'Am7', rootIndex: 9, intervals: [0, 3, 7, 10] },
-  { name: 'Am9', rootIndex: 9, intervals: [0, 3, 7, 10, 14] },
-  { name: 'Am7/E', rootIndex: 9, intervals: [0, 3, 7, 10], bassIndex: 4 },
-  { name: 'Bb', rootIndex: 10, intervals: [0, 4, 7] },
-  { name: 'Bbmaj7', rootIndex: 10, intervals: [0, 4, 7, 11] },
-]
+const DEFAULT_ACTIVE_CHORD: ResolvedChord = {
+  id: 'Cmaj7',
+  name: 'Cmaj7',
+  fullLabel: 'C Major 7th',
+  rootIndex: 0,
+  intervals: [0, 4, 7, 11],
+}
+
+function toCarrierChord(chord: ResolvedChord): CarrierChordInput {
+  return {
+    name: chord.name,
+    rootIndex: chord.rootIndex,
+    intervals: chord.intervals,
+    bassIndex: chord.bassIndex,
+  }
+}
 
 function resolveDefaultTalkboxPreset(): VocoderPreset {
   const keys = Object.keys(VOCODER_PRESET_LABELS) as VocoderPreset[]
@@ -167,7 +156,9 @@ export function Studio() {
   const [gridDivision, setGridDivision] = useState<GridSubdivision>('1/8')
   const [freeMove, setFreeMove] = useState(false)
   const [chordSearch, setChordSearch] = useState('')
-  const [selectedChordName, setSelectedChordName] = useState(QUICK_CHORDS[2].name)
+  const [chordDropdownOpen, setChordDropdownOpen] = useState(false)
+  const [chordActiveIndex, setChordActiveIndex] = useState(0)
+  const [activeChord, setActiveChord] = useState<ResolvedChord>(DEFAULT_ACTIVE_CHORD)
   const [savedChords, setSavedChords] = useState<ResolvedChord[]>([])
 
   const [contactOpen, setContactOpen] = useState(false)
@@ -319,38 +310,17 @@ export function Studio() {
   const low = Math.max(MIN_PITCH, lowest - 4)
   const high = Math.min(MAX_PITCH, highest + 3)
 
-  const availableChords = useMemo<CarrierChordInput[]>(() => {
-    const map = new Map<string, CarrierChordInput>()
-    for (const c of QUICK_CHORDS) map.set(c.name, c)
-    for (const sc of savedChords) {
-      map.set(sc.name, {
-        name: sc.name,
-        rootIndex: sc.rootIndex,
-        intervals: sc.intervals,
-        bassIndex: sc.bassIndex,
-      })
-    }
-    return Array.from(map.values())
-  }, [savedChords])
-
-  const filteredChords = useMemo<CarrierChordInput[]>(() => {
-    const query = chordSearch.trim().toLowerCase()
-    if (!query) return availableChords
-    const matches = availableChords.filter(chord => {
-      const label = `${chord.name} ${formatChordNoteNames(chord)}`.toLowerCase()
-      return label.includes(query)
-    })
-    return matches.length ? matches : availableChords
-  }, [availableChords, chordSearch])
-
-  const activeChord = useMemo(
-    () =>
-      filteredChords.find(c => c.name === selectedChordName) ??
-      availableChords.find(c => c.name === selectedChordName) ??
-      filteredChords[0] ??
-      QUICK_CHORDS[0],
-    [filteredChords, availableChords, selectedChordName],
+  const chordMatches = useMemo(
+    () => searchChordLibrary(chordSearch, undefined, savedChords, 12),
+    [chordSearch, savedChords],
   )
+
+  const quickChordBlocks = useMemo(
+    () => searchChordLibrary(chordSearch, undefined, savedChords, 8),
+    [chordSearch, savedChords],
+  )
+
+  const chosenChord = chordMatches[chordActiveIndex] ?? activeChord
 
   function getSource() {
     if (session.track) return session.track
@@ -714,8 +684,9 @@ export function Studio() {
     setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
   }
 
-  function insertChordOntoCarrier(chord: CarrierChordInput) {
+  function insertChordOntoCarrier(chordInput: CarrierChordInput | ResolvedChord) {
     if (busy) return
+    const chord = toCarrierChord(chordInput as ResolvedChord)
     const startAt = snapSeconds(audio.currentTime(), gridStep, freeMove, Math.max(0, duration - 0.1))
     const blockLen = Math.min(Math.max(0.25, gridStep * 4), Math.max(0.25, duration - startAt))
     const added = buildCarrierChordNotes(chord, startAt, blockLen, 60)
@@ -1545,39 +1516,125 @@ export function Studio() {
                         <span>Import MIDI</span>
                       </button>
 
-                      <div className="pr-scale-group" role="group" aria-label="Search and insert chord onto carrier roll">
+                      <div
+                        className="pr-scale-group"
+                        role="group"
+                        aria-label="Search and insert chord onto carrier roll"
+                        style={{ position: 'relative' }}
+                      >
                         <input
                           type="search"
                           className="pr-select"
-                          aria-label="Search chords"
-                          placeholder="Search chord or notes…"
+                          aria-label="Search chord library"
+                          placeholder="Search chord (e.g. Cmaj7, G/B)…"
                           disabled={!!busy}
                           value={chordSearch}
-                          onChange={e => setChordSearch(e.currentTarget.value)}
-                          style={{ width: 142, cursor: 'text' }}
+                          onFocus={() => {
+                            setChordDropdownOpen(true)
+                            setChordActiveIndex(0)
+                          }}
+                          onBlur={() => {
+                            window.setTimeout(() => setChordDropdownOpen(false), 150)
+                          }}
+                          onChange={e => {
+                            setChordSearch(e.currentTarget.value)
+                            setChordDropdownOpen(true)
+                            setChordActiveIndex(0)
+                          }}
+                          onKeyDown={e => {
+                            if (!chordMatches.length) return
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault()
+                              setChordActiveIndex(i => (i + 1) % chordMatches.length)
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              setChordActiveIndex(i => (i - 1 + chordMatches.length) % chordMatches.length)
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault()
+                              const picked = chordMatches[chordActiveIndex] ?? chordMatches[0]
+                              setActiveChord(picked)
+                              setChordSearch(picked.name)
+                              setChordDropdownOpen(false)
+                              insertChordOntoCarrier(picked)
+                            } else if (e.key === 'Escape') {
+                              setChordDropdownOpen(false)
+                            }
+                          }}
+                          style={{ width: 175, cursor: 'text' }}
                         />
-                        <select
-                          className="pr-select"
-                          aria-label="Chord to insert"
-                          disabled={!!busy}
-                          value={activeChord.name}
-                          onChange={e => setSelectedChordName(e.currentTarget.value)}
-                        >
-                          {filteredChords.map(c => (
-                            <option key={c.name} value={c.name}>
-                              {c.name} ({formatChordNoteNames(c)})
-                            </option>
-                          ))}
-                        </select>
+
                         <button
                           type="button"
                           className="pr-tool pr-tool-snap"
                           disabled={!!busy}
-                          onClick={() => insertChordOntoCarrier(activeChord)}
+                          onClick={() => insertChordOntoCarrier(chosenChord)}
                         >
                           <Plus size={14} aria-hidden="true" />
-                          <span>Insert Chord</span>
+                          <span>Insert {chosenChord.name}</span>
                         </button>
+
+                        {chordDropdownOpen && chordMatches.length > 0 && (
+                          <div
+                            role="listbox"
+                            aria-label="Matching chords from library"
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: 'calc(100% + 5px)',
+                              minWidth: 280,
+                              maxHeight: 230,
+                              overflowY: 'auto',
+                              zIndex: 40,
+                              background: '#ffffff',
+                              border: '1px solid #dfd6f2',
+                              borderRadius: 10,
+                              boxShadow: '0 12px 28px rgba(30, 22, 54, 0.14)',
+                              padding: 4,
+                            }}
+                          >
+                            {chordMatches.map((chord, idx) => {
+                              const selected = idx === chordActiveIndex
+                              return (
+                                <button
+                                  key={chord.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={selected}
+                                  onMouseDown={e => {
+                                    e.preventDefault()
+                                    setActiveChord(chord)
+                                    setChordSearch(chord.name)
+                                    setChordDropdownOpen(false)
+                                    insertChordOntoCarrier(chord)
+                                  }}
+                                  onMouseEnter={() => setChordActiveIndex(idx)}
+                                  style={{
+                                    width: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 10,
+                                    padding: '7px 9px',
+                                    border: 'none',
+                                    borderRadius: 7,
+                                    background: selected ? 'var(--pr-lavender)' : 'transparent',
+                                    color: selected ? 'var(--pr-purple-dark)' : 'var(--pr-ink)',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <span style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                                    <strong style={{ fontSize: 12.5, fontWeight: 700 }}>{chord.name}</strong>
+                                    <span style={{ fontSize: 10.5, color: 'var(--pr-muted)' }}>{chord.fullLabel}</span>
+                                  </span>
+                                  <span style={{ fontSize: 10.5, fontFamily: 'var(--pr-mono)', color: 'var(--pr-purple)' }}>
+                                    {formatChordVoicingLabels(chord)}
+                                  </span>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
                       </div>
 
                       <span className="pr-divider" aria-hidden="true" />
@@ -1666,23 +1723,29 @@ export function Studio() {
                       <div style={{ display: 'grid', gap: 6 }}>
                         <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--pr-ink)' }}>Quick Chord Blocks</span>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          {filteredChords.slice(0, 8).map(ch => (
-                            <button
-                              key={ch.name}
-                              type="button"
-                              className="pr-button"
-                              disabled={!!busy}
-                              style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
-                              onMouseEnter={() => {
-                                if (!previewEnabled || busy) return
-                                const freqs = previewChordFrequencies(ch, 60)
-                                if (freqs[0]) void audio.auditionKey(60 + ch.rootIndex).catch(() => {})
-                              }}
-                              onClick={() => insertChordOntoCarrier(ch)}
-                            >
-                              + {ch.name}
-                            </button>
-                          ))}
+                          {quickChordBlocks.map(ch => {
+                            const carrierChord = toCarrierChord(ch)
+                            return (
+                              <button
+                                key={ch.id}
+                                type="button"
+                                className="pr-button"
+                                disabled={!!busy}
+                                style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
+                                onMouseEnter={() => {
+                                  if (!previewEnabled || busy) return
+                                  const freqs = previewChordFrequencies(carrierChord, 60)
+                                  if (freqs[0]) void audio.auditionKey(60 + ch.rootIndex).catch(() => {})
+                                }}
+                                onClick={() => {
+                                  setActiveChord(ch)
+                                  insertChordOntoCarrier(carrierChord)
+                                }}
+                              >
+                                + {ch.name}
+                              </button>
+                            )
+                          })}
                         </div>
                       </div>
 
