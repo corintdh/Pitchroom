@@ -370,7 +370,11 @@
   stroke-linecap: round;
 }
 .pr-wave-center { stroke: #cbb6ec; stroke-width: 0.8; }
-.pr-pitch-grid { position: relative; isolation: isolate; }
+.pr-pitch-grid {
+  position: relative;
+  isolation: isolate;
+  touch-action: none;
+}
 .pr-grid-rows { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .pr-grid-rows > div {
   height: 22px;
