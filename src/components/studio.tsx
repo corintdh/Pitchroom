@@ -10,7 +10,7 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog'
 import { ROW_HEIGHT, StudioRoll, type StudioTool } from '@/components/studio-roll'
-import { VocoderRoll } from '@/components/vocoder-roll'
+import { VocoderRoll, type VocoderRollTool } from '@/components/vocoder-roll'
 import { waveform } from '@/lib/pitchroom/demo'
 import {
   decodeProject, detectTrack, downloadFile, encodeProject, encodeWav, fromAudioBuffer, MAX_AUDIO_BYTES,
@@ -66,7 +66,7 @@ const QUICK_CHORDS: CarrierChordInput[] = [
 function createSilentTrack(seconds = EMPTY_SECONDS, sampleRate = 44100): AudioTrack {
   return {
     sampleRate,
-    channels: [new Float32Array(Math.round(seconds * sampleRate))],
+    channels: [new Float32Array(Math.max(1, Math.round(seconds * sampleRate)))],
   }
 }
 
@@ -105,6 +105,7 @@ export function Studio() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selectedCarrierIds, setSelectedCarrierIds] = useState<string[]>([])
   const [tool, setTool] = useState<StudioTool>('select')
+  const [rollTool, setRollTool] = useState<VocoderRollTool>('draw')
   const [setToMode, setSetToMode] = useState(false)
   const [armedPitch, setArmedPitch] = useState<number | null>(null)
   const [scaleRoot, setScaleRoot] = useState<number>(0)
@@ -255,7 +256,10 @@ export function Studio() {
 
   const rhythm = useMemo(() => detectRhythm(notes), [notes])
   const gridStep = useMemo(() => gridStepSeconds(rhythm.bpm, gridDivision), [rhythm.bpm, gridDivision])
-  const duration = session.track ? trackDuration(session.track) : EMPTY_SECONDS
+  const maxCarrierEnd = useMemo(() => carrierNotes.reduce((m, n) => Math.max(m, n.end), 0), [carrierNotes])
+  const baseDuration = session.track ? trackDuration(session.track) : EMPTY_SECONDS
+  const duration = Math.max(baseDuration, Math.ceil(maxCarrierEnd + 1))
+
   const lowest = Math.min(60, ...notes.map(note => note.pitch))
   const highest = Math.max(76, ...notes.map(note => note.pitch))
   const low = Math.max(MIN_PITCH, lowest - 4)
@@ -282,7 +286,9 @@ export function Studio() {
 
   function getSource() {
     if (session.track) return session.track
-    silentTrack.current ??= createSilentTrack()
+    if (!silentTrack.current || trackDuration(silentTrack.current) < duration) {
+      silentTrack.current = createSilentTrack(duration)
+    }
     return silentTrack.current
   }
 
@@ -290,6 +296,7 @@ export function Studio() {
     const source = getSource()
     const cacheKey = [
       session.revision,
+      duration.toFixed(2),
       mode,
       notes.length,
       notes.map(n => `${n.id}:${n.pitch}:${n.start.toFixed(3)}:${n.end.toFixed(3)}:${n.gain}:${n.vibrato}:${n.tuneCents ?? 0}:${n.slideMs ?? 0}:${n.harmony ? 1 : 0}`).join('|'),
@@ -350,7 +357,7 @@ export function Studio() {
     setNotice({
       type: 'info',
       message: mode === 'vocoder'
-        ? 'Started a blank Vocoder project. Import vocal audio or draw synth carrier notes.'
+        ? 'Started a blank Vocoder project. Draw carrier notes, insert chords, or import MIDI—no audio file required.'
         : 'Started a blank project. Import an audio file or drop one anywhere to detect notes.',
     })
   }
@@ -1352,6 +1359,31 @@ export function Studio() {
                 ) : (
                   <>
                     <div className="pr-toolbar pr-toolbar-wrap">
+                      <div className="pr-tools" role="group" aria-label="Vocoder roll tool">
+                        <button
+                          type="button"
+                          className="pr-tool"
+                          disabled={!!busy}
+                          aria-pressed={rollTool === 'draw'}
+                          onClick={() => setRollTool('draw')}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          <span>Draw Note</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="pr-tool"
+                          disabled={!!busy}
+                          aria-pressed={rollTool === 'playhead'}
+                          onClick={() => setRollTool('playhead')}
+                        >
+                          <MousePointer2 size={15} aria-hidden="true" />
+                          <span>Move Playhead</span>
+                        </button>
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
                       <div className="pr-scale-group" role="group" aria-label="Grid snap">
                         <select
                           className="pr-select"
@@ -1430,6 +1462,7 @@ export function Studio() {
                     <VocoderRoll
                       notes={carrierNotes}
                       selectedIds={selectedCarrierIds}
+                      rollTool={rollTool}
                       position={audio.position}
                       playing={audio.playing}
                       duration={duration}
@@ -1479,7 +1512,7 @@ export function Studio() {
                     </div>
                     <div className="pr-inspector-body" style={{ display: 'grid', gap: 12 }}>
                       <p style={{ margin: 0, fontSize: 12.5, color: 'var(--pr-muted)', lineHeight: 1.5 }}>
-                        Click and drag on the grid to draw carrier notes, drag notes to move, drag the right edge to resize, or import a <strong>.mid</strong> file.
+                        Use <strong>Draw Note</strong> to drag notes onto the roll or <strong>Move Playhead</strong> to park the playhead anywhere, then insert chords or press Play.
                       </p>
 
                       <div style={{ display: 'grid', gap: 6 }}>
