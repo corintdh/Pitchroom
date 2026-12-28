@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
-import { Piano } from 'lucide-react'
+import { Piano, Trash2 } from 'lucide-react'
 import { clamp, noteName } from '@/lib/pitchroom/model'
 import {
   snapDurationSeconds,
@@ -9,7 +9,7 @@ import {
 } from '@/lib/pitchroom/vocoder-notes'
 import { ROW_HEIGHT } from './studio-roll'
 
-export type VocoderRollTool = 'draw' | 'playhead'
+export type VocoderRollTool = 'select' | 'draw' | 'playhead'
 
 type VocoderRollProps = {
   notes: CarrierNote[]
@@ -23,8 +23,13 @@ type VocoderRollProps = {
   gridDivision: GridSubdivision
   freeMove: boolean
   session: number
+  isUpdating?: boolean
+  updatingLabel?: string
+  defaultToTalkbox?: boolean
+  onModeChange?: (mode: string) => void
   onChangeNotes: (next: CarrierNote[], mergeKey?: string) => void
   onSelectIds: (ids: string[]) => void
+  onDeleteSelected?: (ids: string[]) => void
   onSeek: (time: number) => void
   onAuditionPitch: (pitch: number) => void
 }
@@ -32,6 +37,16 @@ type VocoderRollProps = {
 type Interaction =
   | {
       kind: 'scrub'
+    }
+  | {
+      kind: 'marquee'
+      startX: number
+      startY: number
+      currentX: number
+      currentY: number
+      additive: boolean
+      initialIds: string[]
+      moved: boolean
     }
   | {
       kind: 'draw'
@@ -86,8 +101,13 @@ export function VocoderRoll({
   gridDivision,
   freeMove,
   session,
+  isUpdating = false,
+  updatingLabel = 'Updating audio...',
+  defaultToTalkbox = false,
+  onModeChange,
   onChangeNotes,
   onSelectIds,
+  onDeleteSelected,
   onSeek,
   onAuditionPitch,
 }: VocoderRollProps) {
@@ -95,6 +115,7 @@ export function VocoderRoll({
   const timeline = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollSession = useRef(-1)
+  const appliedTalkboxDefault = useRef(false)
   const [interaction, setInteraction] = useState<Interaction | null>(null)
 
   const pitches = Array.from({ length: HIGH_PITCH - LOW_PITCH + 1 }, (_, i) => HIGH_PITCH - i)
@@ -107,6 +128,12 @@ export function VocoderRoll({
     '--roll-zoom': zoom,
     '--tick-width': (step / horizon * 100) + '%',
   } as CSSProperties
+
+  useEffect(() => {
+    if (!defaultToTalkbox || appliedTalkboxDefault.current || !onModeChange) return
+    appliedTalkboxDefault.current = true
+    onModeChange('talkbox')
+  }, [defaultToTalkbox, onModeChange])
 
   useEffect(() => {
     if (!scroller.current || scrollSession.current === session) return
@@ -126,6 +153,39 @@ export function VocoderRoll({
     }
   }, [horizon, playing, position])
 
+  function handleDeleteSelectedNotes() {
+    if (isUpdating || selectedIds.length === 0) return
+    if (onDeleteSelected) {
+      onDeleteSelected(selectedIds)
+    } else {
+      const toRemove = new Set(selectedIds)
+      onChangeNotes(notes.filter(note => !toRemove.has(note.id)), 'delete-carrier-notes')
+    }
+    onSelectIds([])
+  }
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (isUpdating || selectedIds.length === 0) return
+      if (event.key !== 'Delete' && event.key !== 'Backspace') return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      event.preventDefault()
+      handleDeleteSelectedNotes()
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
   function seekFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<HTMLDivElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
     const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
@@ -139,7 +199,7 @@ export function VocoderRoll({
   }
 
   function onGridPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !gridRef.current) return
+    if (isUpdating || event.button !== 0 || !gridRef.current) return
     if ((event.target as HTMLElement).closest('.pr-vnote')) return
 
     const bounds = gridRef.current.getBoundingClientRect()
@@ -155,8 +215,25 @@ export function VocoderRoll({
 
     const relY = clamp(event.clientY - bounds.top, 0, pitches.length * ROW_HEIGHT - 1)
     const clickedPitch = clamp(HIGH_PITCH - Math.floor(relY / ROW_HEIGHT), LOW_PITCH, HIGH_PITCH)
-    const startSec = snapSeconds(rawSec, gridStep, freeMove, Math.max(0, duration - 0.05))
 
+    if (rollTool === 'select') {
+      const x = clamp(event.clientX - bounds.left, 0, bounds.width)
+      const y = clamp(event.clientY - bounds.top, 0, bounds.height)
+      gridRef.current.setPointerCapture(event.pointerId)
+      setInteraction({
+        kind: 'marquee',
+        startX: x,
+        startY: y,
+        currentX: x,
+        currentY: y,
+        additive: event.shiftKey || event.metaKey || event.ctrlKey,
+        initialIds: selectedIds,
+        moved: false,
+      })
+      return
+    }
+
+    const startSec = snapSeconds(rawSec, gridStep, freeMove, Math.max(0, duration - 0.05))
     gridRef.current.setPointerCapture(event.pointerId)
     onAuditionPitch(clickedPitch)
     setInteraction({
@@ -168,7 +245,7 @@ export function VocoderRoll({
   }
 
   function onNoteBodyPointerDown(event: PointerEvent<HTMLButtonElement>, note: CarrierNote) {
-    if (event.button !== 0 || !gridRef.current) return
+    if (isUpdating || event.button !== 0 || !gridRef.current) return
     event.stopPropagation()
 
     const additive = event.shiftKey || event.metaKey || event.ctrlKey
@@ -206,7 +283,7 @@ export function VocoderRoll({
   }
 
   function onResizePointerDown(event: PointerEvent<HTMLSpanElement>, note: CarrierNote) {
-    if (event.button !== 0 || !gridRef.current) return
+    if (isUpdating || event.button !== 0 || !gridRef.current) return
     event.stopPropagation()
     onSelectIds([note.id])
     gridRef.current.setPointerCapture(event.pointerId)
@@ -227,6 +304,37 @@ export function VocoderRoll({
     if (interaction.kind === 'scrub') {
       const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
       onSeek(Math.max(0, Math.min(duration, snapSeconds(relX * horizon, gridStep, freeMove, duration))))
+      return
+    }
+
+    if (interaction.kind === 'marquee') {
+      const currentX = clamp(event.clientX - bounds.left, 0, bounds.width)
+      const currentY = clamp(event.clientY - bounds.top, 0, bounds.height)
+      const moved = interaction.moved || Math.hypot(currentX - interaction.startX, currentY - interaction.startY) > 4
+      const nextBox: Interaction = { ...interaction, currentX, currentY, moved }
+      setInteraction(nextBox)
+
+      if (!moved) return
+      const left = Math.min(currentX, interaction.startX)
+      const right = Math.max(currentX, interaction.startX)
+      const top = Math.min(currentY, interaction.startY)
+      const bottom = Math.max(currentY, interaction.startY)
+
+      const hitIds = notes
+        .filter(note => {
+          const noteLeft = (note.start / horizon) * bounds.width
+          const noteRight = (note.end / horizon) * bounds.width
+          const noteTop = (HIGH_PITCH - note.pitch) * ROW_HEIGHT + 3
+          const noteBottom = noteTop + (ROW_HEIGHT - 6)
+          return noteRight >= left && noteLeft <= right && noteBottom >= top && noteTop <= bottom
+        })
+        .map(note => note.id)
+
+      if (interaction.additive) {
+        onSelectIds(Array.from(new Set([...interaction.initialIds, ...hitIds])))
+      } else {
+        onSelectIds(hitIds)
+      }
       return
     }
 
@@ -273,6 +381,14 @@ export function VocoderRoll({
     if (!interaction) return
     if (gridRef.current?.hasPointerCapture(event.pointerId)) {
       gridRef.current.releasePointerCapture(event.pointerId)
+    }
+
+    if (interaction.kind === 'marquee') {
+      if (!interaction.moved && !interaction.additive) {
+        onSelectIds([])
+      }
+      setInteraction(null)
+      return
     }
 
     if (interaction.kind === 'draw') {
@@ -337,164 +453,234 @@ export function VocoderRoll({
   }
 
   return (
-    <div className="pr-roll-scroll" ref={scroller} aria-label="Vocoder carrier piano roll">
-      <div className="pr-roll" style={rollStyle}>
-        <div className="pr-keys">
-          <div className="pr-ruler-label" title="Timeline in seconds">
-            <Piano size={15} aria-hidden="true" />
-          </div>
-          {pitches.map(pitch => (
-            <button
-              key={pitch}
-              type="button"
-              className={
-                'pr-key' +
-                (isBlackKey(pitch) ? ' pr-key-black' : '') +
-                (pitch % 12 === 0 ? ' pr-key-c' : '')
-              }
-              onClick={() => onAuditionPitch(pitch)}
-              aria-label={'Play carrier note ' + noteName(pitch)}
-            >
-              <span>{noteName(pitch)}</span>
-            </button>
-          ))}
-        </div>
+    <div style={{ position: 'relative' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          padding: '6px 12px',
+          borderBottom: '1px solid #e9e4ee',
+          background: '#fbfaff',
+          fontSize: 12,
+        }}
+      >
+        <span>
+          {selectedIds.length > 0
+            ? `${selectedIds.length} note${selectedIds.length > 1 ? 's' : ''} selected`
+            : 'Click or drag to select notes'}
+        </span>
+        <button
+          type="button"
+          className="pr-button"
+          disabled={isUpdating || selectedIds.length === 0}
+          onClick={handleDeleteSelectedNotes}
+          aria-label="Delete selected carrier notes"
+        >
+          <Trash2 size={14} aria-hidden="true" />
+          <span>Delete</span>
+        </button>
+      </div>
 
-        <div className="pr-timeline" ref={timeline}>
-          <div
-            className="pr-ruler"
-            onClick={seekFromEvent}
-            role="slider"
-            tabIndex={0}
-            aria-label="Playback position in seconds"
-            aria-valuemin={0}
-            aria-valuemax={duration}
-            aria-valuenow={position}
-          >
-            {ticks.map(tick => (
-              <span
-                key={tick}
-                className="pr-tick"
-                style={{ left: (tick / horizon) * 100 + '%' }}
-                aria-hidden="true"
+      <div className="pr-roll-scroll" ref={scroller} aria-label="Vocoder carrier piano roll">
+        <div className="pr-roll" style={rollStyle}>
+          <div className="pr-keys">
+            <div className="pr-ruler-label" title="Timeline in seconds">
+              <Piano size={15} aria-hidden="true" />
+            </div>
+            {pitches.map(pitch => (
+              <button
+                key={pitch}
+                type="button"
+                disabled={isUpdating}
+                className={
+                  'pr-key' +
+                  (isBlackKey(pitch) ? ' pr-key-black' : '') +
+                  (pitch % 12 === 0 ? ' pr-key-c' : '')
+                }
+                onClick={() => onAuditionPitch(pitch)}
+                aria-label={'Play carrier note ' + noteName(pitch)}
               >
-                {rulerLabel(tick, step)}
-              </span>
+                <span>{noteName(pitch)}</span>
+              </button>
             ))}
           </div>
 
-          <div
-            ref={gridRef}
-            className="pr-pitch-grid"
-            style={{
-              height: pitches.length * ROW_HEIGHT,
-              cursor: rollTool === 'playhead' ? 'ew-resize' : 'crosshair',
-              position: 'relative',
-            }}
-            onPointerDown={onGridPointerDown}
-            onPointerMove={onGridPointerMove}
-            onPointerUp={finishInteraction}
-            onPointerCancel={() => setInteraction(null)}
-            onLostPointerCapture={() => setInteraction(null)}
-          >
-            <div className="pr-grid-rows" aria-hidden="true">
-              {pitches.map(pitch => (
-                <div
-                  key={pitch}
-                  className={
-                    (isBlackKey(pitch) ? 'pr-grid-black ' : '') +
-                    (pitch % 12 === 0 ? 'pr-grid-c' : '')
-                  }
-                />
+          <div className="pr-timeline" ref={timeline}>
+            <div
+              className="pr-ruler"
+              onClick={e => {
+                if (!isUpdating) seekFromEvent(e)
+              }}
+              role="slider"
+              tabIndex={0}
+              aria-label="Playback position in seconds"
+              aria-valuemin={0}
+              aria-valuemax={duration}
+              aria-valuenow={position}
+            >
+              {ticks.map(tick => (
+                <span
+                  key={tick}
+                  className="pr-tick"
+                  style={{ left: (tick / horizon) * 100 + '%' }}
+                  aria-hidden="true"
+                >
+                  {rulerLabel(tick, step)}
+                </span>
               ))}
             </div>
 
-            {gridLines.map((t, idx) => {
-              const isBeat = gridDivision === '1/4' || (gridDivision === '1/8' && idx % 2 === 1) || (gridDivision === '1/16' && idx % 4 === 3)
-              return (
+            <div
+              ref={gridRef}
+              className="pr-pitch-grid"
+              style={{
+                height: pitches.length * ROW_HEIGHT,
+                cursor: isUpdating ? 'wait' : rollTool === 'playhead' ? 'ew-resize' : 'crosshair',
+                position: 'relative',
+              }}
+              onPointerDown={onGridPointerDown}
+              onPointerMove={onGridPointerMove}
+              onPointerUp={finishInteraction}
+              onPointerCancel={() => setInteraction(null)}
+              onLostPointerCapture={() => setInteraction(null)}
+            >
+              <div className="pr-grid-rows" aria-hidden="true">
+                {pitches.map(pitch => (
+                  <div
+                    key={pitch}
+                    className={
+                      (isBlackKey(pitch) ? 'pr-grid-black ' : '') +
+                      (pitch % 12 === 0 ? 'pr-grid-c' : '')
+                    }
+                  />
+                ))}
+              </div>
+
+              {gridLines.map((t, idx) => {
+                const isBeat = gridDivision === '1/4' || (gridDivision === '1/8' && idx % 2 === 1) || (gridDivision === '1/16' && idx % 4 === 3)
+                return (
+                  <div
+                    key={t}
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      bottom: 0,
+                      left: (t / horizon) * 100 + '%',
+                      width: 1,
+                      pointerEvents: 'none',
+                      background: isBeat ? 'rgba(104, 65, 207, 0.14)' : 'rgba(104, 65, 207, 0.06)',
+                    }}
+                  />
+                )
+              })}
+
+              {notes.map(raw => {
+                const note = getVisualNote(raw)
+                const isSelected = selectedSet.has(note.id)
+                return (
+                  <div
+                    key={note.id}
+                    style={{
+                      position: 'absolute',
+                      left: (note.start / horizon) * 100 + '%',
+                      width: Math.max(0.6, ((note.end - note.start) / horizon) * 100) + '%',
+                      top: (HIGH_PITCH - note.pitch) * ROW_HEIGHT + 3,
+                      height: ROW_HEIGHT - 6,
+                      zIndex: isSelected ? 4 : 3,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      disabled={isUpdating}
+                      className={'pr-note pr-vnote' + (isSelected ? ' pr-note-selected' : '')}
+                      style={{ width: '100%', height: '100%', position: 'relative', left: 0, top: 0 }}
+                      onPointerDown={e => onNoteBodyPointerDown(e, note)}
+                      onClick={e => e.stopPropagation()}
+                      aria-label={'Carrier note ' + noteName(note.pitch)}
+                    >
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '0 5px', pointerEvents: 'none' }}>
+                        {noteName(note.pitch)}
+                      </span>
+                    </button>
+                    <span
+                      role="separator"
+                      aria-label="Resize carrier note end"
+                      onPointerDown={e => onResizePointerDown(e, note)}
+                      style={{
+                        position: 'absolute',
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 7,
+                        cursor: 'ew-resize',
+                        background: isSelected ? 'rgba(255,255,255,0.35)' : 'transparent',
+                      }}
+                    />
+                  </div>
+                )
+              })}
+
+              {interaction?.kind === 'marquee' && interaction.moved && (
                 <div
-                  key={t}
+                  className="pr-marquee"
+                  style={{
+                    left: Math.min(interaction.startX, interaction.currentX),
+                    top: Math.min(interaction.startY, interaction.currentY),
+                    width: Math.abs(interaction.currentX - interaction.startX),
+                    height: Math.abs(interaction.currentY - interaction.startY),
+                  }}
+                  aria-hidden="true"
+                />
+              )}
+
+              {interaction?.kind === 'draw' && (
+                <div
                   aria-hidden="true"
                   style={{
                     position: 'absolute',
-                    top: 0,
-                    bottom: 0,
-                    left: (t / horizon) * 100 + '%',
-                    width: 1,
+                    left: (interaction.startSec / horizon) * 100 + '%',
+                    width: Math.max(0.8, ((interaction.currentSec - interaction.startSec) / horizon) * 100) + '%',
+                    top: (HIGH_PITCH - interaction.pitch) * ROW_HEIGHT + 3,
+                    height: ROW_HEIGHT - 6,
+                    borderRadius: 5,
+                    background: 'rgba(104, 65, 207, 0.45)',
+                    border: '1.5px solid #6841cf',
                     pointerEvents: 'none',
-                    background: isBeat ? 'rgba(104, 65, 207, 0.14)' : 'rgba(104, 65, 207, 0.06)',
+                    zIndex: 5,
                   }}
                 />
-              )
-            })}
+              )}
+            </div>
 
-            {notes.map(raw => {
-              const note = getVisualNote(raw)
-              const isSelected = selectedSet.has(note.id)
-              return (
-                <div
-                  key={note.id}
-                  style={{
-                    position: 'absolute',
-                    left: (note.start / horizon) * 100 + '%',
-                    width: Math.max(0.6, ((note.end - note.start) / horizon) * 100) + '%',
-                    top: (HIGH_PITCH - note.pitch) * ROW_HEIGHT + 3,
-                    height: ROW_HEIGHT - 6,
-                    zIndex: isSelected ? 4 : 3,
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={'pr-note pr-vnote' + (isSelected ? ' pr-note-selected' : '')}
-                    style={{ width: '100%', height: '100%', position: 'relative', left: 0, top: 0 }}
-                    onPointerDown={e => onNoteBodyPointerDown(e, note)}
-                    onClick={e => e.stopPropagation()}
-                    aria-label={'Carrier note ' + noteName(note.pitch)}
-                  >
-                    <span style={{ fontSize: 10, fontWeight: 700, padding: '0 5px', pointerEvents: 'none' }}>
-                      {noteName(note.pitch)}
-                    </span>
-                  </button>
-                  <span
-                    role="separator"
-                    aria-label="Resize carrier note end"
-                    onPointerDown={e => onResizePointerDown(e, note)}
-                    style={{
-                      position: 'absolute',
-                      right: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 7,
-                      cursor: 'ew-resize',
-                      background: isSelected ? 'rgba(255,255,255,0.35)' : 'transparent',
-                    }}
-                  />
-                </div>
-              )
-            })}
-
-            {interaction?.kind === 'draw' && (
-              <div
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: (interaction.startSec / horizon) * 100 + '%',
-                  width: Math.max(0.8, ((interaction.currentSec - interaction.startSec) / horizon) * 100) + '%',
-                  top: (HIGH_PITCH - interaction.pitch) * ROW_HEIGHT + 3,
-                  height: ROW_HEIGHT - 6,
-                  borderRadius: 5,
-                  background: 'rgba(104, 65, 207, 0.45)',
-                  border: '1.5px solid #6841cf',
-                  pointerEvents: 'none',
-                  zIndex: 5,
-                }}
-              />
-            )}
+            <div className="pr-playhead" style={{ left: (position / horizon) * 100 + '%' }} aria-hidden="true" />
           </div>
-
-          <div className="pr-playhead" style={{ left: (position / horizon) * 100 + '%' }} aria-hidden="true" />
         </div>
       </div>
+
+      {isUpdating && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 20,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(246, 245, 249, 0.78)',
+            backdropFilter: 'blur(2px)',
+            fontWeight: 700,
+            color: '#542eb5',
+            pointerEvents: 'auto',
+          }}
+        >
+          {updatingLabel}
+        </div>
+      )}
     </div>
   )
 }
