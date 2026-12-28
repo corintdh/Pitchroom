@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
 import {
-  AudioLines, Check, CheckSquare, CircleHelp, CopyPlus, Crosshair, Download, FilePlus2, FolderOpen, Headphones,
+  AudioLines, Check, CheckSquare, CircleHelp, CopyPlus, Crosshair, Download, FileMusic, FilePlus2, FolderOpen, Headphones,
   Home, Layers, Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
   SkipBack, Sliders, SlidersHorizontal, Sparkles, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
 } from 'lucide-react'
@@ -10,6 +10,7 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog'
 import { ROW_HEIGHT, StudioRoll, type StudioTool } from '@/components/studio-roll'
+import { VocoderRoll } from '@/components/vocoder-roll'
 import { waveform } from '@/lib/pitchroom/demo'
 import {
   decodeProject, detectTrack, downloadFile, encodeProject, encodeWav, fromAudioBuffer, MAX_AUDIO_BYTES,
@@ -21,15 +22,22 @@ import {
 } from '@/lib/pitchroom/model'
 import { usePlayback } from '@/lib/pitchroom/playback'
 import { renderMix, renderPreview } from '@/lib/pitchroom/render'
+import { renderVocoderTrack, VOCODER_PRESET_LABELS, type VocoderPreset } from '@/lib/pitchroom/vocoder'
+import {
+  buildCarrierChordNotes, formatChordNoteNames, gridStepSeconds, parseMidiFile, previewChordFrequencies,
+  snapSeconds, type CarrierChordInput, type CarrierNote, type GridSubdivision,
+} from '@/lib/pitchroom/vocoder-notes'
 import {
   hasSeenTutorial, RecentProjectsSection, TutorialButton, TutorialModal,
 } from '@/components/studio-extras'
 import { saveRecentProject, type SavedBrowserProject } from '@/lib/pitchroom/storage'
-import { ChordHarmonizer } from '@/components/chord-harmonizer'
+import { ChordHarmonizer, type ResolvedChord } from '@/components/chord-harmonizer'
 import licenseUrl from '../../LICENSE?url&no-inline'
 import './studio.css'
 
+type StudioMode = 'vocal' | 'vocoder'
 type EditHistory = { past: VocalNote[][]; notes: VocalNote[]; future: VocalNote[][] }
+type CarrierHistory = { past: CarrierNote[][]; notes: CarrierNote[]; future: CarrierNote[][] }
 type Session = { name: string; track: AudioTrack | null; peaks: number[]; revision: number }
 type DragState = {
   id: string
@@ -43,6 +51,17 @@ type Notice = { type: 'success' | 'error' | 'info'; message: string }
 
 const EMPTY_SECONDS = 16
 const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
+const SAVED_CHORDS_KEY = 'pitchroom.savedChords.v1'
+
+const QUICK_CHORDS: CarrierChordInput[] = [
+  { name: 'Cmaj7', rootIndex: 0, intervals: [0, 4, 7, 11] },
+  { name: 'Am7', rootIndex: 9, intervals: [0, 3, 7, 10] },
+  { name: 'Fmaj7', rootIndex: 5, intervals: [0, 4, 7, 11] },
+  { name: 'G7', rootIndex: 7, intervals: [0, 4, 7, 10] },
+  { name: 'Dm9', rootIndex: 2, intervals: [0, 3, 7, 10, 14] },
+  { name: 'C/G', rootIndex: 0, intervals: [0, 4, 7], bassIndex: 7 },
+  { name: 'Am7/E', rootIndex: 9, intervals: [0, 3, 7, 10], bassIndex: 4 },
+]
 
 function createSilentTrack(seconds = EMPTY_SECONDS, sampleRate = 44100): AudioTrack {
   return {
@@ -79,9 +98,12 @@ function durationText(seconds: number) {
 
 export function Studio() {
   const [started, setStarted] = useState(false)
+  const [mode, setMode] = useState<StudioMode>('vocal')
   const [history, setHistory] = useState<EditHistory>({ past: [], notes: [], future: [] })
+  const [carrierHistory, setCarrierHistory] = useState<CarrierHistory>({ past: [], notes: [], future: [] })
   const [session, setSession] = useState<Session>({ name: 'Untitled project', track: null, peaks: EMPTY_PEAKS, revision: 0 })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedCarrierIds, setSelectedCarrierIds] = useState<string[]>([])
   const [tool, setTool] = useState<StudioTool>('select')
   const [setToMode, setSetToMode] = useState(false)
   const [armedPitch, setArmedPitch] = useState<number | null>(null)
@@ -94,6 +116,18 @@ export function Studio() {
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState('')
   const [dropActive, setDropActive] = useState(false)
+
+  // 2-track mixer & vocoder state
+  const [vocalEnabled, setVocalEnabled] = useState(true)
+  const [vocalDb, setVocalDb] = useState(0)
+  const [vocoderEnabled, setVocoderEnabled] = useState(true)
+  const [vocoderDb, setVocoderDb] = useState(0)
+  const [vocoderPreset, setVocoderPreset] = useState<VocoderPreset>('classic-saw')
+  const [gridDivision, setGridDivision] = useState<GridSubdivision>('1/8')
+  const [freeMove, setFreeMove] = useState(false)
+  const [selectedChordName, setSelectedChordName] = useState(QUICK_CHORDS[0].name)
+  const [savedChords, setSavedChords] = useState<ResolvedChord[]>([])
+
   const [contactOpen, setContactOpen] = useState(false)
   const [contactName, setContactName] = useState('')
   const [contactEmail, setContactEmail] = useState('')
@@ -102,6 +136,18 @@ export function Studio() {
   const [contactHoney, setContactHoney] = useState('')
   const [contactSending, setContactSending] = useState(false)
   const [contactStatus, setContactStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(SAVED_CHORDS_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) setSavedChords(parsed)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [mode])
 
   async function handleContactSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -138,26 +184,25 @@ export function Studio() {
       setContactSending(false)
     }
   }
+
   const [projectId, setProjectId] = useState<string>(() => crypto.randomUUID())
   const [recentRefresh, setRecentRefresh] = useState(0)
   const [tutorialOpen, setTutorialOpen] = useState(false)
 
   useEffect(() => {
-    if (!started || (!session.track && history.notes.length === 0)) return
+    if (!started || (!session.track && history.notes.length === 0 && carrierHistory.notes.length === 0)) return
     const timer = window.setTimeout(() => {
       void saveRecentProject({
         id: projectId,
         name: session.name,
         updatedAt: Date.now(),
-        noteCount: history.notes.length,
+        noteCount: history.notes.length + carrierHistory.notes.length,
         track: session.track,
         notes: history.notes,
       }).then(() => setRecentRefresh(n => n + 1))
     }, 600)
     return () => window.clearTimeout(timer)
-  }, [started, projectId, session.name, session.track, history.notes])
-
-  
+  }, [started, projectId, session.name, session.track, history.notes, carrierHistory.notes.length])
 
   function resumeRecent(item: SavedBrowserProject) {
     if (busy) return
@@ -167,6 +212,7 @@ export function Studio() {
     lastEdit.current = null
     setProjectId(item.id)
     setHistory({ past: [], notes: item.notes, future: [] })
+    setCarrierHistory({ past: [], notes: [], future: [] })
     setSession(prev => ({
       name: item.name,
       track: item.track,
@@ -174,6 +220,7 @@ export function Studio() {
       revision: prev.revision + 1,
     }))
     setSelectedIds(item.notes[0] ? [item.notes[0].id] : [])
+    setSelectedCarrierIds([])
     setSetToMode(false)
     setArmedPitch(null)
     setZoom(1)
@@ -183,28 +230,55 @@ export function Studio() {
     setStarted(true)
     setNotice({ type: 'success', message: `Resumed "${item.name}" from browser storage.` })
   }
+
   const drag = useRef<DragState | null>(null)
   const silentTrack = useRef<AudioTrack | null>(null)
-  const mix = useRef<{ source: AudioTrack; notes: VocalNote[]; track: AudioTrack } | null>(null)
+  const mixCache = useRef<{
+    key: string
+    track: AudioTrack
+  } | null>(null)
   const loadedFile = useRef<HTMLInputElement>(null)
   const loadedProject = useRef<HTMLInputElement>(null)
+  const loadedMidi = useRef<HTMLInputElement>(null)
   const lastEdit = useRef<string | null>(null)
   const dropDepth = useRef(0)
 
   const audio = usePlayback()
   const notes = history.notes
+  const carrierNotes = carrierHistory.notes
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const selectedCarrierSet = useMemo(() => new Set(selectedCarrierIds), [selectedCarrierIds])
   const selectedNotes = useMemo(() => notes.filter(note => selectedSet.has(note.id)), [notes, selectedSet])
   const primarySelected = selectedNotes[0]
   const activeDelta = dragDisplay?.delta ?? 0
   const shownPitch = primarySelected ? clamp(primarySelected.pitch + activeDelta, MIN_PITCH, MAX_PITCH) : undefined
 
   const rhythm = useMemo(() => detectRhythm(notes), [notes])
+  const gridStep = useMemo(() => gridStepSeconds(rhythm.bpm, gridDivision), [rhythm.bpm, gridDivision])
   const duration = session.track ? trackDuration(session.track) : EMPTY_SECONDS
   const lowest = Math.min(60, ...notes.map(note => note.pitch))
   const highest = Math.max(76, ...notes.map(note => note.pitch))
   const low = Math.max(MIN_PITCH, lowest - 4)
   const high = Math.min(MAX_PITCH, highest + 3)
+
+  const availableChords = useMemo<CarrierChordInput[]>(() => {
+    const map = new Map<string, CarrierChordInput>()
+    for (const c of QUICK_CHORDS) map.set(c.name, c)
+    for (const sc of savedChords) {
+      map.set(sc.name, {
+        name: sc.name,
+        rootIndex: sc.rootIndex,
+        intervals: sc.intervals,
+        bassIndex: sc.bassIndex,
+      })
+    }
+    return Array.from(map.values())
+  }, [savedChords])
+
+  const activeChord = useMemo(
+    () => availableChords.find(c => c.name === selectedChordName) ?? availableChords[0] ?? QUICK_CHORDS[0],
+    [availableChords, selectedChordName],
+  )
 
   function getSource() {
     if (session.track) return session.track
@@ -212,12 +286,40 @@ export function Studio() {
     return silentTrack.current
   }
 
-  function getMix() {
+  function getMix(): AudioTrack {
     const source = getSource()
-    if (mix.current?.source !== source || mix.current.notes !== notes) {
-      mix.current = { source, notes, track: renderMix(source, notes) }
+    const cacheKey = [
+      session.revision,
+      mode,
+      notes.length,
+      notes.map(n => `${n.id}:${n.pitch}:${n.start.toFixed(3)}:${n.end.toFixed(3)}:${n.gain}:${n.vibrato}:${n.tuneCents ?? 0}:${n.slideMs ?? 0}:${n.harmony ? 1 : 0}`).join('|'),
+      carrierNotes.length,
+      carrierNotes.map(c => `${c.id}:${c.pitch}:${c.start.toFixed(3)}:${c.end.toFixed(3)}:${c.gainDb}`).join('|'),
+      vocoderPreset,
+      vocalEnabled ? 1 : 0,
+      vocalDb,
+      vocoderEnabled ? 1 : 0,
+      vocoderDb,
+    ].join('::')
+
+    if (mixCache.current?.key === cacheKey) {
+      return mixCache.current.track
     }
-    return mix.current.track
+
+    const vocalRendered = renderMix(source, notes)
+    const finalTrack = mode === 'vocoder'
+      ? renderVocoderTrack(vocalRendered, carrierNotes, {
+          preset: vocoderPreset,
+          bands: 16,
+          vocalEnabled,
+          vocalDb,
+          vocoderEnabled,
+          vocoderDb,
+        })
+      : vocalRendered
+
+    mixCache.current = { key: cacheKey, track: finalTrack }
+    return finalTrack
   }
 
   function startNewProject() {
@@ -227,6 +329,7 @@ export function Studio() {
     clearDrag()
     lastEdit.current = null
     setHistory({ past: [], notes: [], future: [] })
+    setCarrierHistory({ past: [], notes: [], future: [] })
     setSession(previous => ({
       name: 'Untitled project',
       track: null,
@@ -234,6 +337,7 @@ export function Studio() {
       revision: previous.revision + 1,
     }))
     setSelectedIds([])
+    setSelectedCarrierIds([])
     setSetToMode(false)
     setArmedPitch(null)
     setZoom(1)
@@ -241,9 +345,14 @@ export function Studio() {
     setCompareOriginal(false)
     audio.updatePosition(0)
     setProjectId(crypto.randomUUID())
-if (!hasSeenTutorial()) setTutorialOpen(true)
+    if (!hasSeenTutorial()) setTutorialOpen(true)
     setStarted(true)
-    setNotice({ type: 'info', message: 'Started a blank project. Import an audio file or drop one anywhere to detect notes.' })
+    setNotice({
+      type: 'info',
+      message: mode === 'vocoder'
+        ? 'Started a blank Vocoder project. Import vocal audio or draw synth carrier notes.'
+        : 'Started a blank project. Import an audio file or drop one anywhere to detect notes.',
+    })
   }
 
   function returnToTitle() {
@@ -266,6 +375,11 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     } catch {
       reportAudioError()
     }
+  }
+
+  function auditionCarrierPitch(pitch: number) {
+    if (!previewEnabled) return
+    void audio.auditionKey(pitch).catch(reportAudioError)
   }
 
   function togglePlay() {
@@ -311,7 +425,35 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     }))
   }
 
+  function commitCarrier(next: CarrierNote[], mergeKey?: string) {
+    audio.pause()
+    setCompareOriginal(false)
+    const merge = mergeKey != null && mergeKey === lastEdit.current
+    lastEdit.current = mergeKey ?? null
+    setCarrierHistory(previous => ({
+      past: merge ? previous.past : [...previous.past.slice(-59), previous.notes],
+      notes: next,
+      future: [],
+    }))
+  }
+
   function traverseHistory(direction: 'undo' | 'redo') {
+    if (mode === 'vocoder') {
+      const next = direction === 'undo' ? carrierHistory.past.at(-1) : carrierHistory.future[0]
+      if (!next || busy) return
+      audio.pause()
+      setCompareOriginal(false)
+      lastEdit.current = null
+      setSelectedCarrierIds(current => {
+        const valid = current.filter(id => next.some(n => n.id === id))
+        return valid.length ? valid : next[0] ? [next[0].id] : []
+      })
+      setCarrierHistory(direction === 'undo'
+        ? { past: carrierHistory.past.slice(0, -1), notes: next, future: [carrierNotes, ...carrierHistory.future] }
+        : { past: [...carrierHistory.past, carrierNotes], notes: next, future: carrierHistory.future.slice(1) })
+      return
+    }
+
     const next = direction === 'undo' ? history.past.at(-1) : history.future[0]
     if (!next || busy) return
     audio.pause()
@@ -360,7 +502,14 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   }
 
   function selectAllNotes() {
-    if (busy || !notes.length) return
+    if (busy) return
+    if (mode === 'vocoder') {
+      if (!carrierNotes.length) return
+      setSelectedCarrierIds(carrierNotes.map(n => n.id))
+      setNotice({ type: 'info', message: `Selected all ${carrierNotes.length} carrier notes.` })
+      return
+    }
+    if (!notes.length) return
     setSelectedIds(notes.map(note => note.id))
     setNotice({ type: 'info', message: `Selected all ${notes.length} notes.` })
   }
@@ -387,21 +536,21 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     setNotice({ type: 'success', message: `Set ${selectedSet.size} note(s) to ${noteName(clamped)}.` })
   }
 
-  function applyScaleSnap(root: number, mode: ScaleMode) {
+  function applyScaleSnap(root: number, modeScale: ScaleMode) {
     if (busy || !notes.length) return
-    if (mode === 'chromatic') {
+    if (modeScale === 'chromatic') {
       setNotice({ type: 'info', message: 'Choose a Major, Minor, or modal tonality to snap notes to that scale.' })
       return
     }
     const targetAll = selectedSet.size === 0
     const next = notes.map(note => {
       if (!targetAll && !selectedSet.has(note.id)) return note
-      return { ...note, pitch: snapPitchToScale(note.pitch, root, mode) }
+      return { ...note, pitch: snapPitchToScale(note.pitch, root, modeScale) }
     })
     commit(next)
     setNotice({
       type: 'success',
-      message: `Snapped ${targetAll ? 'all' : selectedSet.size} note(s) to ${ROOT_NAMES[root]} ${SCALE_LABELS[mode]}.`,
+      message: `Snapped ${targetAll ? 'all' : selectedSet.size} note(s) to ${ROOT_NAMES[root]} ${SCALE_LABELS[modeScale]}.`,
     })
   }
 
@@ -435,7 +584,16 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   }
 
   function deleteSelectedNotes() {
-    if (busy || !selectedSet.size) return
+    if (busy) return
+    if (mode === 'vocoder') {
+      if (!selectedCarrierSet.size) return
+      const count = selectedCarrierSet.size
+      commitCarrier(carrierNotes.filter(n => !selectedCarrierSet.has(n.id)))
+      setSelectedCarrierIds([])
+      setNotice({ type: 'info', message: `Deleted ${count} carrier note${count === 1 ? '' : 's'}.` })
+      return
+    }
+    if (!selectedSet.size) return
     const count = selectedSet.size
     const remaining = notes.filter(note => !selectedSet.has(note.id))
     commit(remaining)
@@ -443,6 +601,39 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
   }
 
+  function insertChordOntoCarrier(chord: CarrierChordInput) {
+    if (busy) return
+    const startAt = snapSeconds(audio.currentTime(), gridStep, freeMove, Math.max(0, duration - 0.1))
+    const blockLen = Math.min(Math.max(0.25, gridStep * 4), Math.max(0.25, duration - startAt))
+    const added = buildCarrierChordNotes(chord, startAt, blockLen, 60)
+    commitCarrier([...carrierNotes, ...added])
+    setSelectedCarrierIds(added.map(n => n.id))
+    setNotice({
+      type: 'success',
+      message: `Inserted ${chord.name} (${formatChordNoteNames(chord)}) onto the vocoder roll at ${startAt.toFixed(2)}s.`,
+    })
+  }
+
+  async function handleMidiFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file || busy) return
+    setBusy('Importing MIDI carrier notes…')
+    try {
+      const parsed = await parseMidiFile(file, rhythm.bpm)
+      if (!parsed.length) {
+        setNotice({ type: 'info', message: 'No note events were found in that MIDI file.' })
+        return
+      }
+      commitCarrier([...carrierNotes, ...parsed])
+      setSelectedCarrierIds(parsed.map(n => n.id))
+      setNotice({ type: 'success', message: `Imported ${parsed.length} MIDI carrier notes from "${file.name}".` })
+    } catch (err) {
+      setNotice({ type: 'error', message: err instanceof Error ? err.message : 'Could not read MIDI file.' })
+    } finally {
+      setBusy('')
+    }
+  }
 
   function onNoteDown(event: PointerEvent<HTMLButtonElement>, note: VocalNote) {
     if (busy || event.button !== 0 || drag.current) return
@@ -530,7 +721,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   async function load(file: File, asProject: boolean) {
     if (busy) return
     if (file.size > MAX_AUDIO_BYTES) {
-      setNotice({ type: 'error', message: 'Choose a file under 150 MB.' })
+      setNotice({ type: 'error', message: 'Choose a file under 500 MB.' })
       return
     }
     audio.pause()
@@ -561,8 +752,10 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
       }
       lastEdit.current = null
       setHistory({ past: [], notes: nextNotes, future: [] })
+      setCarrierHistory({ past: [], notes: [], future: [] })
       setSession(previous => ({ name, track, peaks: waveform(track), revision: previous.revision + 1 }))
       setSelectedIds(nextNotes[0] ? [nextNotes[0].id] : [])
+      setSelectedCarrierIds([])
       setSetToMode(false)
       setArmedPitch(null)
       setZoom(1)
@@ -607,7 +800,26 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     dropDepth.current = 0
     setDropActive(false)
     const file = event.dataTransfer.files[0]
-    if (file) void load(file, file.name.toLowerCase().endsWith('.pitchroom'))
+    if (!file) return
+    const lower = file.name.toLowerCase()
+    if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
+      setMode('vocoder')
+      void (async () => {
+        setBusy('Importing MIDI carrier notes…')
+        try {
+          const parsed = await parseMidiFile(file, rhythm.bpm)
+          commitCarrier([...carrierNotes, ...parsed])
+          setSelectedCarrierIds(parsed.map(n => n.id))
+          setNotice({ type: 'success', message: `Imported ${parsed.length} MIDI carrier notes.` })
+        } catch (err) {
+          setNotice({ type: 'error', message: err instanceof Error ? err.message : 'Could not read MIDI file.' })
+        } finally {
+          setBusy('')
+        }
+      })()
+      return
+    }
+    void load(file, lower.endsWith('.pitchroom'))
   }
 
   function save() {
@@ -624,8 +836,9 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   function exportAudio() {
     if (busy) return
     try {
-      downloadFile(encodeWav(getMix()), session.name + ' - tuned', '.wav')
-      setNotice({ type: 'success', message: 'Your tuned WAV was downloaded.' })
+      const suffix = mode === 'vocoder' ? ' - vocoder' : ' - tuned'
+      downloadFile(encodeWav(getMix()), session.name + suffix, '.wav')
+      setNotice({ type: 'success', message: `Your ${mode === 'vocoder' ? 'vocoder' : 'tuned'} WAV was downloaded.` })
     } catch {
       setNotice({ type: 'error', message: 'The WAV could not be exported.' })
     }
@@ -643,13 +856,10 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
     } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
       event.preventDefault()
       togglePlay()
-          } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSet.size > 0) {
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && (mode === 'vocoder' ? selectedCarrierSet.size > 0 : selectedSet.size > 0)) {
       event.preventDefault()
       deleteSelectedNotes()
-          } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSet.size > 0) {
-      event.preventDefault()
-      deleteSelectedNotes()
-    } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && primarySelected) {
+    } else if (mode === 'vocal' && event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && primarySelected) {
       const time = audio.currentTime()
       if (time > primarySelected.start + MIN_NOTE_SECONDS && time < primarySelected.end - MIN_NOTE_SECONDS) {
         cut(primarySelected, time)
@@ -668,6 +878,8 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
   const isMulti = selectedNotes.length > 1
   const currentTuneCents = primarySelected?.tuneCents ?? 0
   const currentSlideMs = primarySelected?.slideMs ?? 0
+  const canUndo = mode === 'vocoder' ? carrierHistory.past.length > 0 : history.past.length > 0
+  const canRedo = mode === 'vocoder' ? carrierHistory.future.length > 0 : history.future.length > 0
 
   return (
     <div className="pr-app">
@@ -676,7 +888,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
           <button type="button" className="pr-brand pr-brand-btn" onClick={returnToTitle} title="Back to start screen">
             <div className="pr-logo"><AudioLines size={21} strokeWidth={2.35} aria-hidden="true" /></div>
             <span>Pitchroom<span className="pr-brand-period">.</span></span>
-            <span className="pr-open-source">VOCAL STUDIO</span>
+            <span className="pr-open-source">{mode === 'vocoder' ? 'VOCODER STUDIO' : 'VOCAL STUDIO'}</span>
           </button>
           <div className="pr-file-actions">
             {started && (
@@ -705,6 +917,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
             )}
             <input ref={loadedFile} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.webm" onChange={event => chooseFile(event, false)} />
             <input ref={loadedProject} type="file" hidden accept=".pitchroom" onChange={event => chooseFile(event, true)} />
+            <input ref={loadedMidi} type="file" hidden accept=".mid,.midi" onChange={handleMidiFile} />
           </div>
         </div>
       </header>
@@ -739,7 +952,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
             <section className="pr-hero-card" aria-label="Welcome to Pitchroom">
               <div className="pr-hero-pill">
                 <Sparkles size={13} aria-hidden="true" />
-                <span>BROWSER-BASED VOCAL PITCH &amp; HARMONY ENGINE</span>
+                <span>BROWSER-BASED VOCAL PITCH, HARMONY &amp; VOCODER ENGINE</span>
               </div>
 
               <div className="pr-hero-logo-wrap">
@@ -754,8 +967,29 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
               </h1>
 
               <p className="pr-hero-subtitle">
-                Detect melodies automatically, sculpt pitch glides and micro-tuning, snap tracks to any musical scale, and build layered vocal harmonies—right in your browser.
+                Detect melodies automatically, sculpt pitch glides and micro-tuning, snap tracks to scales, build layered harmonies, or vocode through synth chords—right in your browser.
               </p>
+
+              <div className="pr-mode-choice" role="group" aria-label="Choose studio mode">
+                <button
+                  type="button"
+                  className={'pr-mode-pill' + (mode === 'vocal' ? ' is-active' : '')}
+                  aria-pressed={mode === 'vocal'}
+                  onClick={() => setMode('vocal')}
+                >
+                  <Sliders size={15} aria-hidden="true" />
+                  <span>Vocal Pitch</span>
+                </button>
+                <button
+                  type="button"
+                  className={'pr-mode-pill' + (mode === 'vocoder' ? ' is-active' : '')}
+                  aria-pressed={mode === 'vocoder'}
+                  onClick={() => setMode('vocoder')}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>Vocoder</span>
+                </button>
+              </div>
 
               <div className="pr-hero-actions">
                 <button
@@ -791,7 +1025,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
 
               <div className="pr-hero-dropzone" onClick={() => loadedFile.current?.click()}>
                 <Upload size={15} aria-hidden="true" />
-                <span>Drag and drop a <strong>WAV, MP3, M4A, Ogg</strong>, or <code>.pitchroom</code> file anywhere to jump straight in</span>
+                <span>Drag and drop a <strong>WAV, MP3, M4A, Ogg</strong>, <strong>MIDI</strong>, or <code>.pitchroom</code> file anywhere to jump straight in</span>
               </div>
             </section>
             <RecentProjectsSection refreshSignal={recentRefresh} onResume={resumeRecent} />
@@ -800,7 +1034,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                 <span className="pr-about-eyebrow">ABOUT PITCHROOM</span>
                 <h2 id="pr-about-heading">Built for vocalists, producers, and songwriters</h2>
                 <p>
-                  Pitchroom runs a pitch-synchronous vocal engine directly inside your web browser—giving you instant visual pitch control without uploads, subscriptions, or server delays.
+                  Pitchroom runs a pitch-synchronous vocal and channel-vocoder engine directly inside your web browser—giving you instant visual control without uploads, subscriptions, or server delays.
                 </p>
               </div>
 
@@ -815,9 +1049,9 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
 
                 <article className="pr-about-card">
                   <div className="pr-about-icon"><Layers size={20} aria-hidden="true" /></div>
-                  <h3>Scale Snapping &amp; Harmonies</h3>
+                  <h3>Scale Snapping, Harmonies &amp; Vocoder</h3>
                   <p>
-                    Automatically detect tempo and time signature, snap melodies into Major, Minor, Pentatonic, or modal scales, and stack custom vocal harmonies in seconds.
+                    Snap melodies into scales, stack custom vocal harmonies, or switch to Vocoder mode to draw synth carrier chords, import MIDI, and mix vocal + vocoder tracks in real time.
                   </p>
                 </article>
 
@@ -835,10 +1069,40 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
           <>
             <div className="pr-intro">
               <div>
-                <h1>Vocal Studio</h1>
-                <p>Fine-tune your vocals, one note at a time.</p>
+                <h1>{mode === 'vocoder' ? 'Vocoder Studio' : 'Vocal Studio'}</h1>
+                <p>
+                  {mode === 'vocoder'
+                    ? 'Shape your vocal through a polyphonic synth carrier, MIDI chords, and a 2-track mixer.'
+                    : 'Fine-tune your vocals, one note at a time.'}
+                </p>
               </div>
-                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="pr-mode-switch" role="group" aria-label="Switch studio mode">
+                  <button
+                    type="button"
+                    className={'pr-mode-tab' + (mode === 'vocal' ? ' is-active' : '')}
+                    aria-pressed={mode === 'vocal'}
+                    disabled={!!busy}
+                    onClick={() => {
+                      audio.pause()
+                      setMode('vocal')
+                    }}
+                  >
+                    Vocal Pitch
+                  </button>
+                  <button
+                    type="button"
+                    className={'pr-mode-tab' + (mode === 'vocoder' ? ' is-active' : '')}
+                    aria-pressed={mode === 'vocoder'}
+                    disabled={!!busy}
+                    onClick={() => {
+                      audio.pause()
+                      setMode('vocoder')
+                    }}
+                  >
+                    Vocoder
+                  </button>
+                </div>
                 <TutorialButton onClick={() => setTutorialOpen(true)} />
                 <Guide />
               </div>
@@ -856,139 +1120,330 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                     <p>
                       {durationText(duration)}
                       <span>·</span>
-                      {notes.length} {notes.length === 1 ? 'note' : 'notes'}
+                      {mode === 'vocoder'
+                        ? `${carrierNotes.length} carrier ${carrierNotes.length === 1 ? 'note' : 'notes'}`
+                        : `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`}
                       <span>·</span>
                       <strong>{rhythm.bpm} BPM</strong>
                       <span>·</span>
                       <strong>{rhythm.timeSignature}</strong>
                     </p>
                   </div>
-                  <div className="pr-legend">
-                    <span><i />Lead vocal</span>
-                    <span><i />Harmony</span>
-                    <span className="pr-legend-raw"><i />Detected pitch</span>
-                  </div>
+                  {mode === 'vocal' ? (
+                    <div className="pr-legend">
+                      <span><i />Lead vocal</span>
+                      <span><i />Harmony</span>
+                      <span className="pr-legend-raw"><i />Detected pitch</span>
+                    </div>
+                  ) : (
+                    <div className="pr-legend">
+                      <span><i />Carrier synth</span>
+                      <span className="pr-legend-raw"><i />Vocal modulator</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="pr-toolbar pr-toolbar-wrap">
-                  <div className="pr-tools" role="group" aria-label="Editing tools">
-                    {tools.map(({ id, label, icon: Icon, title }) => (
+                {mode === 'vocoder' && (
+                  <div className="pr-mixer-strip" aria-label="2-track live mixer">
+                    <div className="pr-mixer-track">
                       <button
-                        type="button" className="pr-tool" disabled={!!busy} key={id}
-                        aria-pressed={tool === id && !setToMode} title={title}
+                        type="button"
+                        className={'pr-mixer-mute' + (vocalEnabled ? ' is-on' : '')}
+                        aria-pressed={vocalEnabled}
                         onClick={() => {
-                          setTool(id)
-                          setSetToMode(false)
-                          setArmedPitch(null)
+                          audio.pause()
+                          setVocalEnabled(v => !v)
                         }}
                       >
-                        <Icon size={16} aria-hidden="true" /><span>{label}</span>
+                        {vocalEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                        <span>Vocal</span>
                       </button>
-                    ))}
-                  </div>
+                      <label className="pr-mixer-db" htmlFor="pr-vocal-db">
+                        <span>{vocalDb > 0 ? `+${vocalDb}` : vocalDb} dB</span>
+                        <input
+                          id="pr-vocal-db"
+                          type="range"
+                          min={-24}
+                          max={6}
+                          value={vocalDb}
+                          disabled={!vocalEnabled}
+                          onChange={e => {
+                            audio.pause()
+                            setVocalDb(Number(e.currentTarget.value))
+                          }}
+                        />
+                      </label>
+                    </div>
 
-                  <span className="pr-divider" aria-hidden="true" />
-
-                  <div className="pr-tools" role="group" aria-label="Selection actions">
-                    <button
-                      type="button" className="pr-tool" disabled={!!busy || !notes.length}
-                      title="Select all notes (Ctrl or ⌘ + A)" onClick={selectAllNotes}
-                    >
-                      <CheckSquare size={15} aria-hidden="true" /><span>Select all</span>
-                    </button>
-                    <button
-                      type="button" className="pr-tool" disabled={!!busy || !notes.length}
-                      aria-pressed={setToMode}
-                      title="Tap a piano key once to preview its pitch, and a second time to set all selected notes to that note"
-                      onClick={() => {
-                        const next = !setToMode
-                        setSetToMode(next)
-                        setArmedPitch(null)
-                        if (next) {
-                          setTool('select')
-                          setNotice({
-                            type: 'info',
-                            message: selectedSet.size
-                              ? `Set-to mode active (${selectedSet.size} selected). Tap any piano key once to hear it, twice to apply.`
-                              : 'Select notes first (or click Select all), then tap any piano key twice.',
-                          })
-                        }
-                      }}
-                    >
-                      <Crosshair size={15} aria-hidden="true" /><span>Set to</span>
-                    </button>
-                  </div>
-
-                  <span className="pr-divider" aria-hidden="true" />
-
-                  <div className="pr-scale-group" role="group" aria-label="Key and tonality snap">
-                    <select
-                      className="pr-select" aria-label="Musical key root" disabled={!!busy}
-                      value={scaleRoot}
-                      onChange={event => {
-                        const nextRoot = Number(event.currentTarget.value)
-                        setScaleRoot(nextRoot)
-                        if (scaleMode !== 'chromatic') applyScaleSnap(nextRoot, scaleMode)
-                      }}
-                    >
-                      {ROOT_NAMES.map((name, index) => (
-                        <option key={name} value={index}>{name}</option>
-                      ))}
-                    </select>
-                    <select
-                      className="pr-select" aria-label="Tonality scale" disabled={!!busy}
-                      value={scaleMode}
-                      onChange={event => {
-                        const nextMode = event.currentTarget.value as ScaleMode
-                        setScaleMode(nextMode)
-                        if (nextMode !== 'chromatic') applyScaleSnap(scaleRoot, nextMode)
-                      }}
-                    >
-                      {(Object.keys(SCALE_LABELS) as ScaleMode[]).map(mode => (
-                        <option key={mode} value={mode}>{SCALE_LABELS[mode]}</option>
-                      ))}
-                    </select>
-                    {scaleMode !== 'chromatic' && (
+                    <div className="pr-mixer-track">
                       <button
-                        type="button" className="pr-tool pr-tool-snap" disabled={!!busy || !notes.length}
-                        title="Snap notes into the chosen key and tonality"
-                        onClick={() => applyScaleSnap(scaleRoot, scaleMode)}
+                        type="button"
+                        className={'pr-mixer-mute' + (vocoderEnabled ? ' is-on' : '')}
+                        aria-pressed={vocoderEnabled}
+                        onClick={() => {
+                          audio.pause()
+                          setVocoderEnabled(v => !v)
+                        }}
                       >
-                        Snap
+                        {vocoderEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                        <span>Vocoder Synth</span>
                       </button>
-                    )}
-                  </div>
+                      <label className="pr-mixer-db" htmlFor="pr-vocoder-db">
+                        <span>{vocoderDb > 0 ? `+${vocoderDb}` : vocoderDb} dB</span>
+                        <input
+                          id="pr-vocoder-db"
+                          type="range"
+                          min={-24}
+                          max={6}
+                          value={vocoderDb}
+                          disabled={!vocoderEnabled}
+                          onChange={e => {
+                            audio.pause()
+                            setVocoderDb(Number(e.currentTarget.value))
+                          }}
+                        />
+                      </label>
+                    </div>
 
-                  <span className="pr-divider" aria-hidden="true" />
-
-                  <div className="pr-history" role="group" aria-label="Edit history">
-                    <button type="button" className="pr-icon" aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)" disabled={!!busy || !history.past.length} onClick={() => traverseHistory('undo')}><Undo2 size={17} /></button>
-                    <button type="button" className="pr-icon" aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)" disabled={!!busy || !history.future.length} onClick={() => traverseHistory('redo')}><Redo2 size={17} /></button>
-                  </div>
-
-                  <button type="button" className="pr-preview-toggle" role="switch" aria-checked={previewEnabled} aria-label="Preview on drag" onClick={() => setPreviewEnabled(!previewEnabled)}>
-                    {previewEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
-                    <span>Preview on drag</span><i aria-hidden="true" />
-                  </button>
-                </div>
-
-                <StudioRoll
-                  notes={notes} high={high} low={low} selectedIds={selectedIds} drag={dragDisplay}
-                  setToMode={setToMode} armedPitch={armedPitch}
-                  position={audio.position} playing={audio.playing} duration={duration} peaks={session.peaks} zoom={zoom} tool={tool} session={session.revision}
-                  onSeek={seek} onPiano={handlePianoKey} onSelectIds={setSelectedIds}
-                  onNoteDown={onNoteDown} onNoteMove={onNoteMove} onNoteUp={onNoteUp} onNoteCancel={clearDrag}
-                  onNoteClick={onNoteClick} onNoteArrow={(note, amount) => moveNote(note, note.pitch + amount)}
-                />
-
-                {!notes.length && !busy && (
-                  <div className="pr-no-notes">
-                    <Music2 size={19} aria-hidden="true" />
-                    <div>
-                      <strong>No notes loaded yet</strong>
-                      <p>Click <b>Import audio</b> or drop a solo vocal file anywhere to detect and edit notes.</p>
+                    <div className="pr-mixer-preset">
+                      <label htmlFor="pr-vocoder-preset">Carrier</label>
+                      <select
+                        id="pr-vocoder-preset"
+                        className="pr-select"
+                        value={vocoderPreset}
+                        onChange={e => {
+                          audio.pause()
+                          setVocoderPreset(e.currentTarget.value as VocoderPreset)
+                        }}
+                      >
+                        {(Object.keys(VOCODER_PRESET_LABELS) as VocoderPreset[]).map(presetKey => (
+                          <option key={presetKey} value={presetKey}>
+                            {VOCODER_PRESET_LABELS[presetKey]}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
+                )}
+
+                {mode === 'vocal' ? (
+                  <>
+                    <div className="pr-toolbar pr-toolbar-wrap">
+                      <div className="pr-tools" role="group" aria-label="Editing tools">
+                        {tools.map(({ id, label, icon: Icon, title }) => (
+                          <button
+                            type="button" className="pr-tool" disabled={!!busy} key={id}
+                            aria-pressed={tool === id && !setToMode} title={title}
+                            onClick={() => {
+                              setTool(id)
+                              setSetToMode(false)
+                              setArmedPitch(null)
+                            }}
+                          >
+                            <Icon size={16} aria-hidden="true" /><span>{label}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
+                      <div className="pr-tools" role="group" aria-label="Selection actions">
+                        <button
+                          type="button" className="pr-tool" disabled={!!busy || !notes.length}
+                          title="Select all notes (Ctrl or ⌘ + A)" onClick={selectAllNotes}
+                        >
+                          <CheckSquare size={15} aria-hidden="true" /><span>Select all</span>
+                        </button>
+                        <button
+                          type="button" className="pr-tool" disabled={!!busy || !notes.length}
+                          aria-pressed={setToMode}
+                          title="Tap a piano key once to preview its pitch, and a second time to set all selected notes to that note"
+                          onClick={() => {
+                            const next = !setToMode
+                            setSetToMode(next)
+                            setArmedPitch(null)
+                            if (next) {
+                              setTool('select')
+                              setNotice({
+                                type: 'info',
+                                message: selectedSet.size
+                                  ? `Set-to mode active (${selectedSet.size} selected). Tap any piano key once to hear it, twice to apply.`
+                                  : 'Select notes first (or click Select all), then tap any piano key twice.',
+                              })
+                            }
+                          }}
+                        >
+                          <Crosshair size={15} aria-hidden="true" /><span>Set to</span>
+                        </button>
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
+                      <div className="pr-scale-group" role="group" aria-label="Key and tonality snap">
+                        <select
+                          className="pr-select" aria-label="Musical key root" disabled={!!busy}
+                          value={scaleRoot}
+                          onChange={event => {
+                            const nextRoot = Number(event.currentTarget.value)
+                            setScaleRoot(nextRoot)
+                            if (scaleMode !== 'chromatic') applyScaleSnap(nextRoot, scaleMode)
+                          }}
+                        >
+                          {ROOT_NAMES.map((name, index) => (
+                            <option key={name} value={index}>{name}</option>
+                          ))}
+                        </select>
+                        <select
+                          className="pr-select" aria-label="Tonality scale" disabled={!!busy}
+                          value={scaleMode}
+                          onChange={event => {
+                            const nextMode = event.currentTarget.value as ScaleMode
+                            setScaleMode(nextMode)
+                            if (nextMode !== 'chromatic') applyScaleSnap(scaleRoot, nextMode)
+                          }}
+                        >
+                          {(Object.keys(SCALE_LABELS) as ScaleMode[]).map(modeKey => (
+                            <option key={modeKey} value={modeKey}>{SCALE_LABELS[modeKey]}</option>
+                          ))}
+                        </select>
+                        {scaleMode !== 'chromatic' && (
+                          <button
+                            type="button" className="pr-tool pr-tool-snap" disabled={!!busy || !notes.length}
+                            title="Snap notes into the chosen key and tonality"
+                            onClick={() => applyScaleSnap(scaleRoot, scaleMode)}
+                          >
+                            Snap
+                          </button>
+                        )}
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
+                      <div className="pr-history" role="group" aria-label="Edit history">
+                        <button type="button" className="pr-icon" aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)" disabled={!!busy || !canUndo} onClick={() => traverseHistory('undo')}><Undo2 size={17} /></button>
+                        <button type="button" className="pr-icon" aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)" disabled={!!busy || !canRedo} onClick={() => traverseHistory('redo')}><Redo2 size={17} /></button>
+                      </div>
+
+                      <button type="button" className="pr-preview-toggle" role="switch" aria-checked={previewEnabled} aria-label="Preview on drag" onClick={() => setPreviewEnabled(!previewEnabled)}>
+                        {previewEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
+                        <span>Preview on drag</span><i aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <StudioRoll
+                      notes={notes} high={high} low={low} selectedIds={selectedIds} drag={dragDisplay}
+                      setToMode={setToMode} armedPitch={armedPitch}
+                      position={audio.position} playing={audio.playing} duration={duration} peaks={session.peaks} zoom={zoom} tool={tool} session={session.revision}
+                      onSeek={seek} onPiano={handlePianoKey} onSelectIds={setSelectedIds}
+                      onNoteDown={onNoteDown} onNoteMove={onNoteMove} onNoteUp={onNoteUp} onNoteCancel={clearDrag}
+                      onNoteClick={onNoteClick} onNoteArrow={(note, amount) => moveNote(note, note.pitch + amount)}
+                    />
+
+                    {!notes.length && !busy && (
+                      <div className="pr-no-notes">
+                        <Music2 size={19} aria-hidden="true" />
+                        <div>
+                          <strong>No notes loaded yet</strong>
+                          <p>Click <b>Import audio</b> or drop a solo vocal file anywhere to detect and edit notes.</p>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="pr-toolbar pr-toolbar-wrap">
+                      <div className="pr-scale-group" role="group" aria-label="Grid snap">
+                        <select
+                          className="pr-select"
+                          aria-label="Grid subdivision"
+                          disabled={!!busy || freeMove}
+                          value={gridDivision}
+                          onChange={e => setGridDivision(e.currentTarget.value as GridSubdivision)}
+                        >
+                          <option value="1/4">1/4 Beat</option>
+                          <option value="1/8">1/8 Note</option>
+                          <option value="1/16">1/16 Note</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="pr-tool"
+                          aria-pressed={freeMove}
+                          disabled={!!busy}
+                          title="Toggle free placement without grid snapping"
+                          onClick={() => setFreeMove(f => !f)}
+                        >
+                          <span>Free Move</span>
+                        </button>
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
+                      <button
+                        type="button"
+                        className="pr-tool"
+                        disabled={!!busy}
+                        onClick={() => loadedMidi.current?.click()}
+                        title="Import a .mid or .midi file onto the carrier roll"
+                      >
+                        <FileMusic size={15} aria-hidden="true" />
+                        <span>Import MIDI</span>
+                      </button>
+
+                      <div className="pr-scale-group" role="group" aria-label="Insert chord onto carrier roll">
+                        <select
+                          className="pr-select"
+                          aria-label="Chord to insert"
+                          disabled={!!busy}
+                          value={activeChord.name}
+                          onChange={e => setSelectedChordName(e.currentTarget.value)}
+                        >
+                          {availableChords.map(c => (
+                            <option key={c.name} value={c.name}>
+                              {c.name} ({formatChordNoteNames(c)})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="pr-tool pr-tool-snap"
+                          disabled={!!busy}
+                          onClick={() => insertChordOntoCarrier(activeChord)}
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          <span>Insert Chord</span>
+                        </button>
+                      </div>
+
+                      <span className="pr-divider" aria-hidden="true" />
+
+                      <div className="pr-history" role="group" aria-label="Carrier edit history">
+                        <button type="button" className="pr-icon" aria-label="Undo" title="Undo (Ctrl or ⌘ + Z)" disabled={!!busy || !canUndo} onClick={() => traverseHistory('undo')}><Undo2 size={17} /></button>
+                        <button type="button" className="pr-icon" aria-label="Redo" title="Redo (Ctrl or ⌘ + Shift + Z)" disabled={!!busy || !canRedo} onClick={() => traverseHistory('redo')}><Redo2 size={17} /></button>
+                      </div>
+
+                      <button type="button" className="pr-preview-toggle" role="switch" aria-checked={previewEnabled} aria-label="Preview notes" onClick={() => setPreviewEnabled(!previewEnabled)}>
+                        {previewEnabled ? <Volume2 size={16} aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
+                        <span>Preview</span><i aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <VocoderRoll
+                      notes={carrierNotes}
+                      selectedIds={selectedCarrierIds}
+                      position={audio.position}
+                      playing={audio.playing}
+                      duration={duration}
+                      zoom={zoom}
+                      gridStep={gridStep}
+                      gridDivision={gridDivision}
+                      freeMove={freeMove}
+                      session={session.revision}
+                      onChangeNotes={(next, mergeKey) => commitCarrier(next, mergeKey)}
+                      onSelectIds={setSelectedCarrierIds}
+                      onSeek={seek}
+                      onAuditionPitch={auditionCarrierPitch}
+                    />
+                  </>
                 )}
 
                 <div className="pr-transport">
@@ -1015,154 +1470,218 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
                 </div>
               </section>
 
-                     <aside className="pr-sidebar">
-                <section className="pr-inspector pr-panel" aria-labelledby="pr-inspector-title">
-                  <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
-                  {primarySelected && shownPitch !== undefined
-                    ? <div className="pr-inspector-body">
-                        <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 14px', borderRadius: 11, background: '#f8f6fc', border: '1px solid #ece6f6', marginBottom: 14 }}>
-                          <div>
-                            <p style={{ margin: '0 0 4px', font: '700 10px/1.1 var(--pr-mono)', letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--pr-muted)' }}>
-                              {isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}
-                            </p>
-                            <div className="pr-selection-pitch" style={{ font: '800 24px/1.1 var(--pr-display)', letterSpacing: '-0.5px', color: 'var(--pr-ink)' }}>
-                              {isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}
-                            </div>
-                            <div className="pr-selection-freq" style={{ marginTop: 5, font: '600 11.5px/1.2 var(--pr-mono)', color: 'var(--pr-purple)' }}>
-                              {isMulti
-                                ? `Lead: ${noteName(shownPitch)} (${pitchFrequency(shownPitch).toFixed(1)} Hz)`
-                                : `${pitchFrequency(shownPitch).toFixed(1)} Hz · ${Math.max(0, Math.min(100, currentTuneCents))}% tuned`}
-                            </div>
-                          </div>
-                          <button
-                            type="button" className="pr-note-sound" aria-label="Preview selected note" title="Preview selected note"
-                            onClick={() => audition({ ...primarySelected, pitch: shownPitch })} disabled={!!busy}
-                          >
-                            <Volume2 size={20} />
-                          </button>
-                        </div>
+              <aside className="pr-sidebar">
+                {mode === 'vocoder' ? (
+                  <section className="pr-inspector pr-panel" aria-labelledby="pr-vocoder-inspector-title">
+                    <div className="pr-inspector-title">
+                      <Layers size={17} aria-hidden="true" />
+                      <h2 id="pr-vocoder-inspector-title">Carrier &amp; Chords</h2>
+                    </div>
+                    <div className="pr-inspector-body" style={{ display: 'grid', gap: 12 }}>
+                      <p style={{ margin: 0, fontSize: 12.5, color: 'var(--pr-muted)', lineHeight: 1.5 }}>
+                        Click and drag on the grid to draw carrier notes, drag notes to move, drag the right edge to resize, or import a <strong>.mid</strong> file.
+                      </p>
 
-                        <div className="pr-fields" style={{ display: 'grid', gap: 14 }}>
-                          <div className="pr-field">
-                            <div className="pr-field-head">
-                              <h3>Pitch</h3>
-                              <span>{isMulti ? 'Transpose all' : `${durationText(primarySelected.end - primarySelected.start)} long`}</span>
-                            </div>
-                            <div className="pr-stepper" style={{ display: 'grid', gridTemplateColumns: '38px 1fr 38px', alignItems: 'center', height: 36, borderRadius: 9, border: '1px solid var(--pr-line)', background: 'var(--pr-paper)', overflow: 'hidden', textAlign: 'center', fontWeight: 700, marginBottom: 4 }}>
-                              <button
-                                type="button" aria-label="Lower pitch by one semitone"
-                                disabled={!!busy || shownPitch <= MIN_PITCH}
-                                onClick={() => isMulti ? shiftSelectedBy(-1) : moveNote(primarySelected, shownPitch - 1)}
-                              >
-                                <Minus size={16} />
-                              </button>
-                              <span>{isMulti ? `${noteName(shownPitch)} (±1 st)` : noteName(shownPitch)}</span>
-                              <button
-                                type="button" aria-label="Raise pitch by one semitone"
-                                disabled={!!busy || shownPitch >= MAX_PITCH}
-                                onClick={() => isMulti ? shiftSelectedBy(1) : moveNote(primarySelected, shownPitch + 1)}
-                              >
-                                <Plus size={16} />
-                              </button>
-                            </div>
-                          </div>
-
-                          {!dragDisplay && (
-                            <EffectSlider
-                              id="pr-tune-cents" label="Tune amount" value={Math.max(0, Math.min(100, currentTuneCents))} min={0} max={100} unit="%" disabled={!!busy}
-                              change={value => updateSelectedNotes(note => ({ ...note, tuneCents: value }), 'batch-tune')}
-                              done={() => { lastEdit.current = null }}
-                            />
-                          )}
-
-                          {isMulti && (
-                            <EffectSlider
-                              id="pr-slide-speed" label="Slide speed" value={currentSlideMs} min={0} max={500} unit=" ms" disabled={!!busy}
-                              change={value => updateSelectedNotes(note => ({ ...note, slideMs: value }), 'batch-slide')}
-                              done={() => { lastEdit.current = null }}
-                            />
-                          )}
-
-                          <EffectSlider
-                            id="pr-vibrato" label="Vibrato" value={primarySelected.vibrato} min={0} max={100} unit="%" disabled={!!busy}
-                            change={value => updateSelectedNotes(note => ({ ...note, vibrato: value }), 'batch-vibrato')}
-                            done={() => { lastEdit.current = null }}
-                          />
-
-                          <EffectSlider
-                            id="pr-volume" label="Volume" value={primarySelected.gain} min={-18} max={6} unit=" dB" disabled={!!busy}
-                            change={value => updateSelectedNotes(note => ({ ...note, gain: value }), 'batch-volume')}
-                            done={() => { lastEdit.current = null }}
-                          />
-                        </div>
-
-                        <div className="pr-inspector-actions" style={{ display: 'grid', gap: 8, marginTop: 14 }}>
-                          {!isMulti && (
-                            <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}>
-                              <CopyPlus size={17} />Add harmony
+                      <div style={{ display: 'grid', gap: 6 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--pr-ink)' }}>Quick Chord Blocks</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {availableChords.slice(0, 8).map(ch => (
+                            <button
+                              key={ch.name}
+                              type="button"
+                              className="pr-button"
+                              style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
+                              onMouseEnter={() => {
+                                if (!previewEnabled) return
+                                const freqs = previewChordFrequencies(ch, 60)
+                                if (freqs[0]) void audio.auditionKey(60 + ch.rootIndex).catch(() => {})
+                              }}
+                              onClick={() => insertChordOntoCarrier(ch)}
+                            >
+                              + {ch.name}
                             </button>
-                          )}
-                          {!isMulti && primarySelected.harmony && (
-                            <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(primarySelected)}>
-                              Remove harmony
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={!!busy}
-                            onClick={deleteSelectedNotes}
-                            style={{
-                              width: '100%',
-                              height: 36,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 7,
-                              borderRadius: 9,
-                              border: '1px solid #f2c7cf',
-                              background: '#fff5f7',
-                              color: '#b4233c',
-                              font: '700 12.5px/1 var(--pr-display)',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <X size={15} aria-hidden="true" />
-                            <span>{isMulti ? `Delete ${selectedNotes.length} notes` : 'Delete note'}</span>
-                          </button>
-                        </div>
-
-                        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--pr-line)' }}>
-                          <ChordHarmonizer
-                            selectedNotes={selectedNotes}
-                            disabled={!!busy}
-                            onApplyChord={(chord, newNotes) => {
-                              if (!newNotes.length) {
-                                setNotice({ type: 'info', message: `Selected note already matches ${chord.name}.` })
-                                return
-                              }
-                              commit([...notes, ...newNotes])
-                              setSelectedIds([...selectedIds, ...newNotes.map(n => n.id)])
-                              setNotice({
-                                type: 'success',
-                                message: `Harmonized ${selectedNotes.length} note(s) as ${chord.name} (+${newNotes.length} harmony notes).`,
-                              })
-                            }}
-                          />
+                          ))}
                         </div>
                       </div>
-                    : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, tune amount, vibrato, chords, and volume.</p></div>}
-                </section>
+
+                      {selectedCarrierIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={deleteSelectedNotes}
+                          style={{
+                            width: '100%',
+                            height: 36,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 7,
+                            borderRadius: 9,
+                            border: '1px solid #f2c7cf',
+                            background: '#fff5f7',
+                            color: '#b4233c',
+                            font: '700 12.5px/1 var(--pr-display)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <X size={15} aria-hidden="true" />
+                          <span>Delete {selectedCarrierIds.length} carrier note{selectedCarrierIds.length === 1 ? '' : 's'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                ) : (
+                  <section className="pr-inspector pr-panel" aria-labelledby="pr-inspector-title">
+                    <div className="pr-inspector-title"><SlidersHorizontal size={17} aria-hidden="true" /><h2 id="pr-inspector-title">Note controls</h2></div>
+                    {primarySelected && shownPitch !== undefined
+                      ? <div className="pr-inspector-body">
+                          <div className={'pr-selection' + (primarySelected.harmony && !isMulti ? ' pr-selection-harmony' : '')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 14px', borderRadius: 11, background: '#f8f6fc', border: '1px solid #ece6f6', marginBottom: 14 }}>
+                            <div>
+                              <p style={{ margin: '0 0 4px', font: '700 10px/1.1 var(--pr-mono)', letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--pr-muted)' }}>
+                                {isMulti ? `${selectedNotes.length} NOTES SELECTED` : primarySelected.harmony ? 'HARMONY NOTE' : 'SELECTED NOTE'}
+                              </p>
+                              <div className="pr-selection-pitch" style={{ font: '800 24px/1.1 var(--pr-display)', letterSpacing: '-0.5px', color: 'var(--pr-ink)' }}>
+                                {isMulti ? `${selectedNotes.length} notes` : noteName(shownPitch)}
+                              </div>
+                              <div className="pr-selection-freq" style={{ marginTop: 5, font: '600 11.5px/1.2 var(--pr-mono)', color: 'var(--pr-purple)' }}>
+                                {isMulti
+                                  ? `Lead: ${noteName(shownPitch)} (${pitchFrequency(shownPitch).toFixed(1)} Hz)`
+                                  : `${pitchFrequency(shownPitch).toFixed(1)} Hz · ${Math.max(0, Math.min(100, currentTuneCents))}% tuned`}
+                              </div>
+                            </div>
+                            <button
+                              type="button" className="pr-note-sound" aria-label="Preview selected note" title="Preview selected note"
+                              onClick={() => audition({ ...primarySelected, pitch: shownPitch })} disabled={!!busy}
+                            >
+                              <Volume2 size={20} />
+                            </button>
+                          </div>
+
+                          <div className="pr-fields" style={{ display: 'grid', gap: 14 }}>
+                            <div className="pr-field">
+                              <div className="pr-field-head">
+                                <h3>Pitch</h3>
+                                <span>{isMulti ? 'Transpose all' : `${durationText(primarySelected.end - primarySelected.start)} long`}</span>
+                              </div>
+                              <div className="pr-stepper" style={{ display: 'grid', gridTemplateColumns: '38px 1fr 38px', alignItems: 'center', height: 36, borderRadius: 9, border: '1px solid var(--pr-line)', background: 'var(--pr-paper)', overflow: 'hidden', textAlign: 'center', fontWeight: 700, marginBottom: 4 }}>
+                                <button
+                                  type="button" aria-label="Lower pitch by one semitone"
+                                  disabled={!!busy || shownPitch <= MIN_PITCH}
+                                  onClick={() => isMulti ? shiftSelectedBy(-1) : moveNote(primarySelected, shownPitch - 1)}
+                                >
+                                  <Minus size={16} />
+                                </button>
+                                <span>{isMulti ? `${noteName(shownPitch)} (±1 st)` : noteName(shownPitch)}</span>
+                                <button
+                                  type="button" aria-label="Raise pitch by one semitone"
+                                  disabled={!!busy || shownPitch >= MAX_PITCH}
+                                  onClick={() => isMulti ? shiftSelectedBy(1) : moveNote(primarySelected, shownPitch + 1)}
+                                >
+                                  <Plus size={16} />
+                                </button>
+                              </div>
+                            </div>
+
+                            {!dragDisplay && (
+                              <EffectSlider
+                                id="pr-tune-cents" label="Tune amount" value={Math.max(0, Math.min(100, currentTuneCents))} min={0} max={100} unit="%" disabled={!!busy}
+                                change={value => updateSelectedNotes(note => ({ ...note, tuneCents: value }), 'batch-tune')}
+                                done={() => { lastEdit.current = null }}
+                              />
+                            )}
+
+                            {isMulti && (
+                              <EffectSlider
+                                id="pr-slide-speed" label="Slide speed" value={currentSlideMs} min={0} max={500} unit=" ms" disabled={!!busy}
+                                change={value => updateSelectedNotes(note => ({ ...note, slideMs: value }), 'batch-slide')}
+                                done={() => { lastEdit.current = null }}
+                              />
+                            )}
+
+                            <EffectSlider
+                              id="pr-vibrato" label="Vibrato" value={primarySelected.vibrato} min={0} max={100} unit="%" disabled={!!busy}
+                              change={value => updateSelectedNotes(note => ({ ...note, vibrato: value }), 'batch-vibrato')}
+                              done={() => { lastEdit.current = null }}
+                            />
+
+                            <EffectSlider
+                              id="pr-volume" label="Volume" value={primarySelected.gain} min={-18} max={6} unit=" dB" disabled={!!busy}
+                              change={value => updateSelectedNotes(note => ({ ...note, gain: value }), 'batch-volume')}
+                              done={() => { lastEdit.current = null }}
+                            />
+                          </div>
+
+                          <div className="pr-inspector-actions" style={{ display: 'grid', gap: 8, marginTop: 14 }}>
+                            {!isMulti && (
+                              <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}>
+                                <CopyPlus size={17} />Add harmony
+                              </button>
+                            )}
+                            {!isMulti && primarySelected.harmony && (
+                              <button type="button" className="pr-remove" disabled={!!busy} onClick={() => removeHarmony(primarySelected)}>
+                                Remove harmony
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={deleteSelectedNotes}
+                              style={{
+                                width: '100%',
+                                height: 36,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 7,
+                                borderRadius: 9,
+                                border: '1px solid #f2c7cf',
+                                background: '#fff5f7',
+                                color: '#b4233c',
+                                font: '700 12.5px/1 var(--pr-display)',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <X size={15} aria-hidden="true" />
+                              <span>{isMulti ? `Delete ${selectedNotes.length} notes` : 'Delete note'}</span>
+                            </button>
+                          </div>
+
+                          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--pr-line)' }}>
+                            <ChordHarmonizer
+                              selectedNotes={selectedNotes}
+                              disabled={!!busy}
+                              onApplyChord={(chord, newNotes) => {
+                                if (!newNotes.length) {
+                                  setNotice({ type: 'info', message: `Selected note already matches ${chord.name}.` })
+                                  return
+                                }
+                                commit([...notes, ...newNotes])
+                                setSelectedIds([...selectedIds, ...newNotes.map(n => n.id)])
+                                setNotice({
+                                  type: 'success',
+                                  message: `Harmonized ${selectedNotes.length} note(s) as ${chord.name} (+${newNotes.length} harmony notes).`,
+                                })
+                              }}
+                            />
+                          </div>
+                        </div>
+                      : <div className="pr-empty-inspector"><Music2 size={22} aria-hidden="true" /><p>Select one or more notes to edit pitch, tune amount, vibrato, chords, and volume.</p></div>}
+                  </section>
+                )}
 
                 <section className="pr-tip" aria-label="Tool tip">
                   <div className="pr-tip-icon"><MousePointer2 size={17} aria-hidden="true" /></div>
-                  <div><h2>{tool === 'select' ? 'Try dragging or marquee-selecting' : tool === 'split' ? 'Split a note' : 'Build a harmony'}</h2><p>{toolTips[tool]}</p></div>
+                  <div>
+                    <h2>{mode === 'vocoder' ? 'Vocoder carrier tip' : tool === 'select' ? 'Try dragging or marquee-selecting' : tool === 'split' ? 'Split a note' : 'Build a harmony'}</h2>
+                    <p>{mode === 'vocoder' ? 'Mute Vocal or Vocoder Synth in the 2-track mixer to audition individual layers, or insert a chord block at the playhead.' : toolTips[tool]}</p>
+                  </div>
                 </section>
               </aside>
             </div>
           </>
         )}
 
-               <footer className="pr-footer">
+        <footer className="pr-footer">
           <span><ShieldCheck size={15} aria-hidden="true" /> Free to use for any project on the official site · No credit or payment required.</span>
           <span>
             <button
@@ -1188,8 +1707,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
           </span>
         </footer>
 
-
-        {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file or Pitchroom project</div>}
+        {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file, MIDI, or Pitchroom project</div>}
         {contactOpen && (
           <div
             role="dialog"
@@ -1361,6 +1879,19 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
         <TutorialModal open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
         <style>{`
           .pr-brand-btn { background: transparent; border: 0; padding: 0; color: inherit; }
+          .pr-mode-choice { display: inline-flex; gap: 8px; padding: 5px; border-radius: 14px; background: #f3eefc; border: 1px solid #e1d7f5; margin-bottom: 20px; }
+          .pr-mode-pill { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: #54496a; font-weight: 700; font-size: 13px; cursor: pointer; }
+          .pr-mode-pill.is-active { background: #6841cf; color: #fff; box-shadow: 0 4px 12px rgba(104, 65, 207, 0.25); }
+          .pr-mode-switch { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: #f3effa; border: 1px solid #dfd6f2; }
+          .pr-mode-tab { height: 30px; padding: 0 12px; border-radius: 7px; border: none; background: transparent; color: #584e6d; font-weight: 700; font-size: 12px; cursor: pointer; }
+          .pr-mode-tab.is-active { background: #6841cf; color: #fff; }
+          .pr-mixer-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid #e5e0ee; background: #faf8ff; }
+          .pr-mixer-track { display: inline-flex; align-items: center; gap: 10px; }
+          .pr-mixer-mute { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid #d9d0ec; background: #fff; color: #645c73; font-size: 12px; font-weight: 700; cursor: pointer; }
+          .pr-mixer-mute.is-on { background: #efe8ff; border-color: #c9b7f2; color: #532db3; }
+          .pr-mixer-db { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: #4e465e; }
+          .pr-mixer-db input { width: 84px; cursor: pointer; }
+          .pr-mixer-preset { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; font-size: 12px; font-weight: 600; color: #4e465e; }
           .pr-toolbar-wrap { flex-wrap: wrap; }
           .pr-scale-group { display: flex; align-items: center; gap: 5px; }
           .pr-select { height: 31px; padding: 0 8px; border: 1px solid #e5e0ee; border-radius: 6px; background: #fff; color: #1e192b; font-weight: 600; font-size: 11.5px; }
@@ -1378,7 +1909,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
           .pr-hero-logo { width: 72px; height: 72px; border-radius: 20px; background: linear-gradient(145deg, #744ce0, #552eb8); color: #fff; display: grid; place-items: center; box-shadow: 0 14px 28px rgba(104, 65, 207, 0.28); }
           .pr-hero-title { margin: 0 0 18px; font-weight: 800; font-size: clamp(36px, 5vw, 54px); line-height: 1.08; letter-spacing: -0.035em; color: #1c162b; }
           .pr-hero-title span { color: #6841cf; }
-          .pr-hero-subtitle { margin: 0 auto 34px; max-width: 600px; font-size: 16.5px; line-height: 1.65; color: #5b526c; }
+          .pr-hero-subtitle { margin: 0 auto 24px; max-width: 600px; font-size: 16.5px; line-height: 1.65; color: #5b526c; }
           .pr-hero-actions { display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 14px; width: 100%; max-width: 650px; margin-bottom: 26px; }
           .pr-hero-btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 50px; padding: 0 20px; border-radius: 12px; font-weight: 700; font-size: 14px; cursor: pointer; }
           .pr-hero-btn-primary { background: #6841cf; border: 1px solid #6841cf; color: #fff; box-shadow: 0 6px 18px rgba(104, 65, 207, 0.28); }
@@ -1397,7 +1928,7 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
           .pr-about-icon { width: 42px; height: 42px; border-radius: 11px; background: #f1ebff; color: #6841cf; display: grid; place-items: center; }
           .pr-about-card h3 { margin: 2px 0 0; font-weight: 700; font-size: 17px; color: #1e192b; }
           .pr-about-card p { margin: 0; font-size: 13.5px; line-height: 1.6; color: #645c73; }
-                    @media (max-width: 760px) {
+          @media (max-width: 760px) {
             html, body, .pr-app { overflow-x: hidden; max-width: 100%; }
             .pr-top-inner {
               flex-direction: column;
@@ -1435,31 +1966,31 @@ if (!hasSeenTutorial()) setTutorialOpen(true)
             .pr-footer span { justify-content: center; flex-wrap: wrap; }
           }
           .pr-footer {
-  max-width: 1040px;
-  margin: 24px auto 0;
-  padding: 20px 0 32px;
-  border-top: 1px solid #e5e0ee;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  color: #645c73;
-  font-size: 12.5px;
-}
-.pr-footer span {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-.pr-footer a {
-  color: #6841cf;
-  font-weight: 600;
-  text-decoration: none;
-}
-.pr-footer a:hover {
-  text-decoration: underline;
-}
+            max-width: 1040px;
+            margin: 24px auto 0;
+            padding: 20px 0 32px;
+            border-top: 1px solid #e5e0ee;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            color: #645c73;
+            font-size: 12.5px;
+          }
+          .pr-footer span {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+          }
+          .pr-footer a {
+            color: #6841cf;
+            font-weight: 600;
+            text-decoration: none;
+          }
+          .pr-footer a:hover {
+            text-decoration: underline;
+          }
         `}</style>
       </main>
     </div>
@@ -1495,9 +2026,9 @@ function Guide() {
           <DialogDescription>Import a solo vocal, open a saved project, or start fresh.</DialogDescription>
         </DialogHeader>
         <ol>
-          <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection. Choose a recording up to 5 minutes long.</p></div></li>
+          <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection, or switch to Vocoder mode to shape vocals through synth chords.</p></div></li>
           <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Select and edit notes</strong><p>Click a note, press and drag across empty space to box-select multiple notes, or click Select all.</p></div></li>
-          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note & Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key & Tonality to snap automatically.</p></div></li>
+          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note, Scale snap &amp; Vocoder</strong><p>Use Set to + tap any piano key twice to lock selected notes, snap to a scale, or draw/import MIDI carrier notes in Vocoder mode.</p></div></li>
         </ol>
         <DialogClose asChild><button type="button" className="pr-button pr-primary">Got it</button></DialogClose>
       </DialogContent>
