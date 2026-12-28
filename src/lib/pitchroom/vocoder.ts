@@ -75,7 +75,7 @@ function renderCarrierBuffer(
 
     const baseFreq = pitchFrequency(note.pitch)
     const freq2 = baseFreq * Math.pow(2, detuneSemis / 12)
-    const voiceAmp = dbToLinear(note.gainDb) * 0.18
+    const voiceAmp = dbToLinear(note.gainDb) * 0.24
     const fadeSamples = Math.max(1, Math.min(Math.round(sampleRate * 0.012), Math.floor((endIdx - startIdx) / 3)))
 
     let phase1 = 0
@@ -138,18 +138,14 @@ export function renderVocoderTrack(
   }
 
   const monoVocal = new Float32Array(frames)
+  let vocalPeak = 0
   for (let i = 0; i < frames; i += 1) {
     let sum = 0
     for (let c = 0; c < channels.length; c += 1) sum += channels[c][i]
-    monoVocal[i] = sum / channels.length
-  }
-
-  let prevVocal = 0
-  const preEmphasized = new Float32Array(frames)
-  for (let i = 0; i < frames; i += 1) {
-    const x = monoVocal[i]
-    preEmphasized[i] = x + 0.35 * (x - prevVocal)
-    prevVocal = x
+    const avg = sum / channels.length
+    monoVocal[i] = avg
+    const abs = Math.abs(avg)
+    if (abs > vocalPeak) vocalPeak = abs
   }
 
   const carrierMono = renderCarrierBuffer(carrierNotes, frames, sampleRate, settings.preset)
@@ -179,30 +175,45 @@ export function renderVocoderTrack(
     }
   }
 
-  const freqs = logBandFrequencies(settings.bands)
-  const numBands = freqs.length
-  const q = Math.max(2.6, numBands * 0.45)
-  const modFilters = freqs.map(f => createBandpassFilter(f, q, sampleRate))
-  const carFilters = freqs.map(f => createBandpassFilter(f, q, sampleRate))
-  const envelopes = new Float32Array(numBands)
-
-  const attack = 1 - Math.exp(-1 / (0.005 * sampleRate))
-  const release = 1 - Math.exp(-1 / (0.026 * sampleRate))
-  const bandScale = 4.6 / Math.sqrt(numBands)
-
-  const vocoderMono = new Float32Array(frames)
-  for (let i = 0; i < frames; i += 1) {
-    const m = preEmphasized[i]
-    const c = carrierMono[i]
-    let acc = 0
-    for (let b = 0; b < numBands; b += 1) {
-      const mBand = modFilters[b](m)
-      const rect = Math.abs(mBand)
-      const coeff = rect > envelopes[b] ? attack : release
-      envelopes[b] += coeff * (rect - envelopes[b])
-      acc += carFilters[b](c) * envelopes[b] * bandScale
+  // If there is no vocal audio yet (empty/silent project), let the carrier synth play directly
+  // so the user still hears their drawn notes, chords, and MIDI progression.
+  let synthOut: Float32Array
+  if (vocalPeak < 1e-5) {
+    synthOut = carrierMono
+  } else {
+    let prevVocal = 0
+    const preEmphasized = new Float32Array(frames)
+    for (let i = 0; i < frames; i += 1) {
+      const x = monoVocal[i]
+      preEmphasized[i] = x + 0.35 * (x - prevVocal)
+      prevVocal = x
     }
-    vocoderMono[i] = acc
+
+    const freqs = logBandFrequencies(settings.bands)
+    const numBands = freqs.length
+    const q = Math.max(2.6, numBands * 0.45)
+    const modFilters = freqs.map(f => createBandpassFilter(f, q, sampleRate))
+    const carFilters = freqs.map(f => createBandpassFilter(f, q, sampleRate))
+    const envelopes = new Float32Array(numBands)
+
+    const attack = 1 - Math.exp(-1 / (0.005 * sampleRate))
+    const release = 1 - Math.exp(-1 / (0.026 * sampleRate))
+    const bandScale = 4.6 / Math.sqrt(numBands)
+
+    synthOut = new Float32Array(frames)
+    for (let i = 0; i < frames; i += 1) {
+      const m = preEmphasized[i]
+      const c = carrierMono[i]
+      let acc = 0
+      for (let b = 0; b < numBands; b += 1) {
+        const mBand = modFilters[b](m)
+        const rect = Math.abs(mBand)
+        const coeff = rect > envelopes[b] ? attack : release
+        envelopes[b] += coeff * (rect - envelopes[b])
+        acc += carFilters[b](c) * envelopes[b] * bandScale
+      }
+      synthOut[i] = acc
+    }
   }
 
   return {
@@ -210,7 +221,7 @@ export function renderVocoderTrack(
     channels: channels.map(ch => {
       const out = new Float32Array(frames)
       for (let i = 0; i < frames; i += 1) {
-        out[i] = clamp(ch[i] * vocalGain + vocoderMono[i] * vocoderGain, -1, 1)
+        out[i] = clamp(ch[i] * vocalGain + synthOut[i] * vocoderGain, -1, 1)
       }
       return out
     }),
