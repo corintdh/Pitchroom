@@ -1,3 +1,5 @@
+'use client'
+
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { Piano, Trash2 } from 'lucide-react'
 import { clamp, noteName } from '@/lib/pitchroom/model'
@@ -34,12 +36,20 @@ type VocoderRollProps = {
   onAuditionPitch: (pitch: number) => void
 }
 
+type NoteSnapshot = {
+  start: number
+  end: number
+  pitch: number
+}
+
 type Interaction =
   | {
       kind: 'scrub'
+      pointerId: number
     }
   | {
       kind: 'marquee'
+      pointerId: number
       startX: number
       startY: number
       currentX: number
@@ -50,32 +60,37 @@ type Interaction =
     }
   | {
       kind: 'draw'
+      pointerId: number
       pitch: number
       startSec: number
       currentSec: number
     }
   | {
       kind: 'move'
+      pointerId: number
       anchorId: string
       ids: string[]
       startX: number
       startY: number
       dtSec: number
       dPitch: number
-      initial: Map<string, { start: number; end: number; pitch: number }>
+      initial: Map<string, NoteSnapshot>
       lastAudition: number
     }
   | {
       kind: 'resize'
-      id: string
-      origStart: number
+      pointerId: number
+      anchorId: string
+      ids: string[]
       origEnd: number
       startX: number
-      nextEnd: number
+      deltaSec: number
+      initial: Map<string, NoteSnapshot>
     }
 
 const LOW_PITCH = 36
 const HIGH_PITCH = 84
+const MIN_FREE_DUR = 0.08
 
 function rulerStep(duration: number, zoom: number) {
   const preferred = duration / (zoom * 9)
@@ -123,11 +138,40 @@ export function VocoderRoll({
   const horizon = Math.ceil((duration + Math.min(step * 0.65, 0.55)) / step) * step
   const ticks = Array.from({ length: Math.round(horizon / step) }, (_, i) => i * step)
   const selectedSet = new Set(selectedIds)
+  const minDur = freeMove ? MIN_FREE_DUR : Math.max(MIN_FREE_DUR, gridStep)
 
   const rollStyle = {
     '--roll-zoom': zoom,
     '--tick-width': (step / horizon * 100) + '%',
   } as CSSProperties
+
+  function releaseCapture(pointerId?: number) {
+    const el = gridRef.current
+    if (!el || pointerId === undefined) return
+    try {
+      if (el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId)
+      }
+    } catch {
+      // ignore if already released
+    }
+  }
+
+  function safeSetCapture(pointerId: number) {
+    const el = gridRef.current
+    if (!el) return
+    try {
+      el.setPointerCapture(pointerId)
+    } catch {
+      // ignore if pointer is no longer active
+    }
+  }
+
+  function cancelInteraction() {
+    if (!interaction) return
+    releaseCapture(interaction.pointerId)
+    setInteraction(null)
+  }
 
   useEffect(() => {
     if (!defaultToTalkbox || appliedTalkboxDefault.current || !onModeChange) return
@@ -152,6 +196,37 @@ export function VocoderRoll({
       viewport.scrollLeft = Math.max(0, cursor - keyboardWidth - viewport.clientWidth * 0.15)
     }
   }, [horizon, playing, position])
+
+  useEffect(() => {
+    if (isUpdating && interaction) {
+      cancelInteraction()
+    }
+  }, [isUpdating])
+
+  useEffect(() => {
+    if (!interaction) return
+    const activePointerId = interaction.pointerId
+
+    function handleWindowPointerUp(event: globalThis.PointerEvent) {
+      if (event.pointerId !== activePointerId) return
+      releaseCapture(activePointerId)
+      setInteraction(null)
+    }
+
+    function handleWindowCancel() {
+      releaseCapture(activePointerId)
+      setInteraction(null)
+    }
+
+    window.addEventListener('pointerup', handleWindowPointerUp)
+    window.addEventListener('pointercancel', handleWindowCancel)
+    window.addEventListener('blur', handleWindowCancel)
+    return () => {
+      window.removeEventListener('pointerup', handleWindowPointerUp)
+      window.removeEventListener('pointercancel', handleWindowCancel)
+      window.removeEventListener('blur', handleWindowCancel)
+    }
+  }, [interaction])
 
   function handleDeleteSelectedNotes() {
     if (isUpdating || selectedIds.length === 0) return
@@ -188,6 +263,7 @@ export function VocoderRoll({
 
   function seekFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<HTMLDivElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
+    if (bounds.width <= 0) return
     const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
     const rawSec = relX * horizon
     const snapped = snapSeconds(rawSec, gridStep, freeMove, duration)
@@ -198,18 +274,34 @@ export function VocoderRoll({
     return [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12)
   }
 
+  function computeResizedEnd(origStart: number, origEnd: number, deltaSec: number): number {
+    const rawEnd = origEnd + deltaSec
+    const minEnd = Math.min(duration, origStart + minDur)
+    if (freeMove) {
+      return clamp(rawEnd, minEnd, duration)
+    }
+    const snappedDur = snapDurationSeconds(rawEnd - origStart, gridStep, false)
+    return clamp(origStart + Math.max(minDur, snappedDur), minEnd, duration)
+  }
+
   function onGridPointerDown(event: PointerEvent<HTMLDivElement>) {
     if (isUpdating || event.button !== 0 || !gridRef.current) return
-    if ((event.target as HTMLElement).closest('.pr-vnote')) return
+    if ((event.target as HTMLElement).closest('.pr-vnote-wrap')) return
+
+    if (interaction) {
+      cancelInteraction()
+    }
 
     const bounds = gridRef.current.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) return
+
     const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
     const rawSec = relX * horizon
 
     if (rollTool === 'playhead') {
-      gridRef.current.setPointerCapture(event.pointerId)
+      safeSetCapture(event.pointerId)
       onSeek(Math.max(0, Math.min(duration, snapSeconds(rawSec, gridStep, freeMove, duration))))
-      setInteraction({ kind: 'scrub' })
+      setInteraction({ kind: 'scrub', pointerId: event.pointerId })
       return
     }
 
@@ -219,9 +311,10 @@ export function VocoderRoll({
     if (rollTool === 'select') {
       const x = clamp(event.clientX - bounds.left, 0, bounds.width)
       const y = clamp(event.clientY - bounds.top, 0, bounds.height)
-      gridRef.current.setPointerCapture(event.pointerId)
+      safeSetCapture(event.pointerId)
       setInteraction({
         kind: 'marquee',
+        pointerId: event.pointerId,
         startX: x,
         startY: y,
         currentX: x,
@@ -233,11 +326,13 @@ export function VocoderRoll({
       return
     }
 
-    const startSec = snapSeconds(rawSec, gridStep, freeMove, Math.max(0, duration - 0.05))
-    gridRef.current.setPointerCapture(event.pointerId)
+    const maxStart = Math.max(0, duration - MIN_FREE_DUR)
+    const startSec = Math.min(maxStart, snapSeconds(rawSec, gridStep, freeMove, maxStart))
+    safeSetCapture(event.pointerId)
     onAuditionPitch(clickedPitch)
     setInteraction({
       kind: 'draw',
+      pointerId: event.pointerId,
       pitch: clickedPitch,
       startSec,
       currentSec: Math.min(duration, startSec + (freeMove ? 0.25 : gridStep)),
@@ -247,6 +342,10 @@ export function VocoderRoll({
   function onNoteBodyPointerDown(event: PointerEvent<HTMLButtonElement>, note: CarrierNote) {
     if (isUpdating || event.button !== 0 || !gridRef.current) return
     event.stopPropagation()
+
+    if (interaction) {
+      cancelInteraction()
+    }
 
     const additive = event.shiftKey || event.metaKey || event.ctrlKey
     let nextIds: string[]
@@ -260,17 +359,18 @@ export function VocoderRoll({
     }
     onSelectIds(nextIds)
 
-    const initial = new Map<string, { start: number; end: number; pitch: number }>()
+    const initial = new Map<string, NoteSnapshot>()
     for (const item of notes) {
       if (nextIds.includes(item.id)) {
         initial.set(item.id, { start: item.start, end: item.end, pitch: item.pitch })
       }
     }
 
-    gridRef.current.setPointerCapture(event.pointerId)
+    safeSetCapture(event.pointerId)
     onAuditionPitch(note.pitch)
     setInteraction({
       kind: 'move',
+      pointerId: event.pointerId,
       anchorId: note.id,
       ids: nextIds,
       startX: event.clientX,
@@ -285,21 +385,40 @@ export function VocoderRoll({
   function onResizePointerDown(event: PointerEvent<HTMLSpanElement>, note: CarrierNote) {
     if (isUpdating || event.button !== 0 || !gridRef.current) return
     event.stopPropagation()
-    onSelectIds([note.id])
-    gridRef.current.setPointerCapture(event.pointerId)
+
+    if (interaction) {
+      cancelInteraction()
+    }
+
+    const targetIds = selectedSet.has(note.id) && selectedIds.length > 0 ? selectedIds : [note.id]
+    if (!selectedSet.has(note.id)) {
+      onSelectIds([note.id])
+    }
+
+    const initial = new Map<string, NoteSnapshot>()
+    for (const item of notes) {
+      if (targetIds.includes(item.id)) {
+        initial.set(item.id, { start: item.start, end: item.end, pitch: item.pitch })
+      }
+    }
+
+    safeSetCapture(event.pointerId)
     setInteraction({
       kind: 'resize',
-      id: note.id,
-      origStart: note.start,
+      pointerId: event.pointerId,
+      anchorId: note.id,
+      ids: targetIds,
       origEnd: note.end,
       startX: event.clientX,
-      nextEnd: note.end,
+      deltaSec: 0,
+      initial,
     })
   }
 
   function onGridPointerMove(event: PointerEvent<HTMLDivElement>) {
-    if (!interaction || !gridRef.current) return
+    if (!interaction || interaction.pointerId !== event.pointerId || !gridRef.current) return
     const bounds = gridRef.current.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) return
 
     if (interaction.kind === 'scrub') {
       const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
@@ -343,7 +462,7 @@ export function VocoderRoll({
       const endSec = snapSeconds(relX * horizon, gridStep, freeMove, duration)
       setInteraction({
         ...interaction,
-        currentSec: Math.max(interaction.startSec + (freeMove ? 0.08 : gridStep), endSec),
+        currentSec: Math.max(interaction.startSec + minDur, endSec),
       })
       return
     }
@@ -351,11 +470,15 @@ export function VocoderRoll({
     if (interaction.kind === 'resize') {
       const dxSec = ((event.clientX - interaction.startX) / bounds.width) * horizon
       const rawEnd = interaction.origEnd + dxSec
-      const minEnd = interaction.origStart + (freeMove ? 0.08 : gridStep)
-      const snappedEnd = freeMove
-        ? clamp(rawEnd, minEnd, duration)
-        : clamp(interaction.origStart + snapDurationSeconds(rawEnd - interaction.origStart, gridStep, false), minEnd, duration)
-      setInteraction({ ...interaction, nextEnd: snappedEnd })
+      const snappedEnd = computeResizedEnd(
+        interaction.initial.get(interaction.anchorId)?.start ?? 0,
+        interaction.origEnd,
+        rawEnd - interaction.origEnd,
+      )
+      const deltaSec = snappedEnd - interaction.origEnd
+      if (deltaSec !== interaction.deltaSec) {
+        setInteraction({ ...interaction, deltaSec })
+      }
       return
     }
 
@@ -378,10 +501,8 @@ export function VocoderRoll({
   }
 
   function finishInteraction(event: PointerEvent<HTMLDivElement>) {
-    if (!interaction) return
-    if (gridRef.current?.hasPointerCapture(event.pointerId)) {
-      gridRef.current.releasePointerCapture(event.pointerId)
-    }
+    if (!interaction || interaction.pointerId !== event.pointerId) return
+    releaseCapture(interaction.pointerId)
 
     if (interaction.kind === 'marquee') {
       if (!interaction.moved && !interaction.additive) {
@@ -393,7 +514,7 @@ export function VocoderRoll({
 
     if (interaction.kind === 'draw') {
       const start = Math.min(interaction.startSec, duration)
-      const end = Math.max(start + (freeMove ? 0.08 : gridStep), Math.min(duration, interaction.currentSec))
+      const end = Math.max(start + minDur, Math.min(duration, interaction.currentSec))
       if (end > start) {
         const created: CarrierNote = {
           id: crypto.randomUUID(),
@@ -402,13 +523,21 @@ export function VocoderRoll({
           end,
           gainDb: -3,
         }
-        onChangeNotes([...notes, created])
+        onChangeNotes([...notes, created], 'draw-carrier-note')
         onSelectIds([created.id])
       }
     } else if (interaction.kind === 'resize') {
-      onChangeNotes(
-        notes.map(n => (n.id === interaction.id ? { ...n, end: interaction.nextEnd } : n)),
-      )
+      if (interaction.deltaSec !== 0) {
+        onChangeNotes(
+          notes.map(n => {
+            const init = interaction.initial.get(n.id)
+            if (!init) return n
+            const nextEnd = computeResizedEnd(init.start, init.end, interaction.deltaSec)
+            return nextEnd !== n.end ? { ...n, end: nextEnd } : n
+          }),
+          'resize-carrier-note',
+        )
+      }
     } else if (interaction.kind === 'move') {
       if (interaction.dtSec !== 0 || interaction.dPitch !== 0) {
         onChangeNotes(
@@ -421,6 +550,7 @@ export function VocoderRoll({
             const nextPitch = clamp(init.pitch + interaction.dPitch, LOW_PITCH, HIGH_PITCH)
             return { ...n, start: nextStart, end: nextEnd, pitch: nextPitch }
           }),
+          'move-carrier-note',
         )
       }
     }
@@ -430,8 +560,9 @@ export function VocoderRoll({
 
   function getVisualNote(note: CarrierNote): CarrierNote {
     if (!interaction) return note
-    if (interaction.kind === 'resize' && interaction.id === note.id) {
-      return { ...note, end: interaction.nextEnd }
+    if (interaction.kind === 'resize' && interaction.initial.has(note.id)) {
+      const init = interaction.initial.get(note.id)!
+      return { ...note, end: computeResizedEnd(init.start, init.end, interaction.deltaSec) }
     }
     if (interaction.kind === 'move' && interaction.initial.has(note.id)) {
       const init = interaction.initial.get(note.id)!
@@ -535,15 +666,16 @@ export function VocoderRoll({
             <div
               ref={gridRef}
               className="pr-pitch-grid"
+              data-roll-tool={rollTool}
               style={{
                 height: pitches.length * ROW_HEIGHT,
-                cursor: isUpdating ? 'wait' : rollTool === 'playhead' ? 'ew-resize' : 'crosshair',
+                cursor: isUpdating ? 'wait' : undefined,
                 position: 'relative',
               }}
               onPointerDown={onGridPointerDown}
               onPointerMove={onGridPointerMove}
               onPointerUp={finishInteraction}
-              onPointerCancel={() => setInteraction(null)}
+              onPointerCancel={cancelInteraction}
               onLostPointerCapture={() => setInteraction(null)}
             >
               <div className="pr-grid-rows" aria-hidden="true">
@@ -559,7 +691,10 @@ export function VocoderRoll({
               </div>
 
               {gridLines.map((t, idx) => {
-                const isBeat = gridDivision === '1/4' || (gridDivision === '1/8' && idx % 2 === 1) || (gridDivision === '1/16' && idx % 4 === 3)
+                const isBeat =
+                  gridDivision === '1/4' ||
+                  (gridDivision === '1/8' && idx % 2 === 1) ||
+                  (gridDivision === '1/16' && idx % 4 === 3)
                 return (
                   <div
                     key={t}
@@ -580,11 +715,14 @@ export function VocoderRoll({
               {notes.map(raw => {
                 const note = getVisualNote(raw)
                 const isSelected = selectedSet.has(note.id)
+                const isDragging = interaction?.kind === 'move' && interaction.initial.has(note.id)
+                const isResizing = interaction?.kind === 'resize' && interaction.initial.has(note.id)
+
                 return (
                   <div
                     key={note.id}
+                    className="pr-vnote-wrap"
                     style={{
-                      position: 'absolute',
                       left: (note.start / horizon) * 100 + '%',
                       width: Math.max(0.6, ((note.end - note.start) / horizon) * 100) + '%',
                       top: (HIGH_PITCH - note.pitch) * ROW_HEIGHT + 3,
@@ -595,8 +733,19 @@ export function VocoderRoll({
                     <button
                       type="button"
                       disabled={isUpdating}
-                      className={'pr-note pr-vnote' + (isSelected ? ' pr-note-selected' : '')}
-                      style={{ width: '100%', height: '100%', position: 'relative', left: 0, top: 0 }}
+                      className={
+                        'pr-note pr-vnote' +
+                        (isSelected ? ' pr-note-selected' : '') +
+                        (isDragging ? ' pr-note-dragging' : '')
+                      }
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        position: 'relative',
+                        left: 0,
+                        top: 0,
+                        cursor: isDragging ? 'grabbing' : 'grab',
+                      }}
                       onPointerDown={e => onNoteBodyPointerDown(e, note)}
                       onClick={e => e.stopPropagation()}
                       aria-label={'Carrier note ' + noteName(note.pitch)}
@@ -608,16 +757,8 @@ export function VocoderRoll({
                     <span
                       role="separator"
                       aria-label="Resize carrier note end"
+                      className={'pr-vnote-resize' + (isResizing ? ' is-active' : '')}
                       onPointerDown={e => onResizePointerDown(e, note)}
-                      style={{
-                        position: 'absolute',
-                        right: 0,
-                        top: 0,
-                        bottom: 0,
-                        width: 7,
-                        cursor: 'ew-resize',
-                        background: isSelected ? 'rgba(255,255,255,0.35)' : 'transparent',
-                      }}
                     />
                   </div>
                 )
