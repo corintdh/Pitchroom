@@ -223,11 +223,17 @@ export function StudioRoll({
       gridRef.current.releasePointerCapture(event.pointerId)
     }
     const wasDrag = marqueeMoved.current
+    marqueeMoved.current = false
     setMarquee(null)
     if (!wasDrag) {
       const bounds = event.currentTarget.getBoundingClientRect()
       onSeek(Math.max(0, Math.min(duration, (event.clientX - bounds.left) / bounds.width * horizon)))
     }
+  }
+
+  function clearGridMarquee() {
+    marqueeMoved.current = false
+    setMarquee(null)
   }
 
   return (
@@ -288,7 +294,8 @@ export function StudioRoll({
             onPointerDown={onGridPointerDown}
             onPointerMove={onGridPointerMove}
             onPointerUp={onGridPointerUp}
-            onPointerCancel={() => setMarquee(null)}
+            onPointerCancel={clearGridMarquee}
+            onLostPointerCapture={clearGridMarquee}
             onClick={event => {
               if (tool !== 'select') seekFromEvent(event)
             }}
@@ -326,6 +333,7 @@ export function StudioRoll({
                   onPointerMove={onNoteMove}
                   onPointerUp={event => onNoteUp(event, note)}
                   onPointerCancel={onNoteCancel}
+                  onLostPointerCapture={onNoteCancel}
                   onClick={event => {
                     event.stopPropagation()
                     if (event.detail === 0) onNoteClick(note)
