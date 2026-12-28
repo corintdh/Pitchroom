@@ -55,13 +55,33 @@ const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
 const SAVED_CHORDS_KEY = 'pitchroom.savedChords.v1'
 
 const QUICK_CHORDS: CarrierChordInput[] = [
+  { name: 'C', rootIndex: 0, intervals: [0, 4, 7] },
+  { name: 'Cm', rootIndex: 0, intervals: [0, 3, 7] },
   { name: 'Cmaj7', rootIndex: 0, intervals: [0, 4, 7, 11] },
-  { name: 'Am7', rootIndex: 9, intervals: [0, 3, 7, 10] },
-  { name: 'Fmaj7', rootIndex: 5, intervals: [0, 4, 7, 11] },
-  { name: 'G7', rootIndex: 7, intervals: [0, 4, 7, 10] },
-  { name: 'Dm9', rootIndex: 2, intervals: [0, 3, 7, 10, 14] },
+  { name: 'C7', rootIndex: 0, intervals: [0, 4, 7, 10] },
+  { name: 'Cmaj9', rootIndex: 0, intervals: [0, 4, 7, 11, 14] },
+  { name: 'Csus2', rootIndex: 0, intervals: [0, 2, 7] },
+  { name: 'Csus4', rootIndex: 0, intervals: [0, 5, 7] },
+  { name: 'Cadd9', rootIndex: 0, intervals: [0, 4, 7, 14] },
+  { name: 'Cdim', rootIndex: 0, intervals: [0, 3, 6] },
+  { name: 'Caug', rootIndex: 0, intervals: [0, 4, 8] },
   { name: 'C/G', rootIndex: 0, intervals: [0, 4, 7], bassIndex: 7 },
+  { name: 'Dm', rootIndex: 2, intervals: [0, 3, 7] },
+  { name: 'Dm7', rootIndex: 2, intervals: [0, 3, 7, 10] },
+  { name: 'Dm9', rootIndex: 2, intervals: [0, 3, 7, 10, 14] },
+  { name: 'Em7', rootIndex: 4, intervals: [0, 3, 7, 10] },
+  { name: 'F', rootIndex: 5, intervals: [0, 4, 7] },
+  { name: 'Fmaj7', rootIndex: 5, intervals: [0, 4, 7, 11] },
+  { name: 'Fsus2', rootIndex: 5, intervals: [0, 2, 7] },
+  { name: 'G', rootIndex: 7, intervals: [0, 4, 7] },
+  { name: 'G7', rootIndex: 7, intervals: [0, 4, 7, 10] },
+  { name: 'Gsus4', rootIndex: 7, intervals: [0, 5, 7] },
+  { name: 'Am', rootIndex: 9, intervals: [0, 3, 7] },
+  { name: 'Am7', rootIndex: 9, intervals: [0, 3, 7, 10] },
+  { name: 'Am9', rootIndex: 9, intervals: [0, 3, 7, 10, 14] },
   { name: 'Am7/E', rootIndex: 9, intervals: [0, 3, 7, 10], bassIndex: 4 },
+  { name: 'Bb', rootIndex: 10, intervals: [0, 4, 7] },
+  { name: 'Bbmaj7', rootIndex: 10, intervals: [0, 4, 7, 11] },
 ]
 
 function resolveDefaultTalkboxPreset(): VocoderPreset {
@@ -146,7 +166,8 @@ export function Studio() {
   const [vocoderPreset, setVocoderPreset] = useState<VocoderPreset>(defaultTalkbox)
   const [gridDivision, setGridDivision] = useState<GridSubdivision>('1/8')
   const [freeMove, setFreeMove] = useState(false)
-  const [selectedChordName, setSelectedChordName] = useState(QUICK_CHORDS[0].name)
+  const [chordSearch, setChordSearch] = useState('')
+  const [selectedChordName, setSelectedChordName] = useState(QUICK_CHORDS[2].name)
   const [savedChords, setSavedChords] = useState<ResolvedChord[]>([])
 
   const [contactOpen, setContactOpen] = useState(false)
@@ -312,9 +333,23 @@ export function Studio() {
     return Array.from(map.values())
   }, [savedChords])
 
+  const filteredChords = useMemo<CarrierChordInput[]>(() => {
+    const query = chordSearch.trim().toLowerCase()
+    if (!query) return availableChords
+    const matches = availableChords.filter(chord => {
+      const label = `${chord.name} ${formatChordNoteNames(chord)}`.toLowerCase()
+      return label.includes(query)
+    })
+    return matches.length ? matches : availableChords
+  }, [availableChords, chordSearch])
+
   const activeChord = useMemo(
-    () => availableChords.find(c => c.name === selectedChordName) ?? availableChords[0] ?? QUICK_CHORDS[0],
-    [availableChords, selectedChordName],
+    () =>
+      filteredChords.find(c => c.name === selectedChordName) ??
+      availableChords.find(c => c.name === selectedChordName) ??
+      filteredChords[0] ??
+      QUICK_CHORDS[0],
+    [filteredChords, availableChords, selectedChordName],
   )
 
   function getSource() {
@@ -1510,7 +1545,17 @@ export function Studio() {
                         <span>Import MIDI</span>
                       </button>
 
-                      <div className="pr-scale-group" role="group" aria-label="Insert chord onto carrier roll">
+                      <div className="pr-scale-group" role="group" aria-label="Search and insert chord onto carrier roll">
+                        <input
+                          type="search"
+                          className="pr-select"
+                          aria-label="Search chords"
+                          placeholder="Search chord or notes…"
+                          disabled={!!busy}
+                          value={chordSearch}
+                          onChange={e => setChordSearch(e.currentTarget.value)}
+                          style={{ width: 142, cursor: 'text' }}
+                        />
                         <select
                           className="pr-select"
                           aria-label="Chord to insert"
@@ -1518,7 +1563,7 @@ export function Studio() {
                           value={activeChord.name}
                           onChange={e => setSelectedChordName(e.currentTarget.value)}
                         >
-                          {availableChords.map(c => (
+                          {filteredChords.map(c => (
                             <option key={c.name} value={c.name}>
                               {c.name} ({formatChordNoteNames(c)})
                             </option>
@@ -1621,7 +1666,7 @@ export function Studio() {
                       <div style={{ display: 'grid', gap: 6 }}>
                         <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--pr-ink)' }}>Quick Chord Blocks</span>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          {availableChords.slice(0, 8).map(ch => (
+                          {filteredChords.slice(0, 8).map(ch => (
                             <button
                               key={ch.name}
                               type="button"
@@ -1850,6 +1895,7 @@ export function Studio() {
             aria-modal="true"
             aria-live="polite"
             aria-label="Updating audio"
+            className="pr-busy-backdrop"
             onPointerDown={e => {
               e.preventDefault()
               e.stopPropagation()
@@ -1872,6 +1918,7 @@ export function Studio() {
             }}
           >
             <div
+              className="pr-busy-card"
               style={{
                 width: '100%',
                 maxWidth: 380,
@@ -1884,6 +1931,7 @@ export function Studio() {
                 color: '#1b152a',
               }}
             >
+              <div className="pr-busy-spinner" aria-hidden="true" />
               <div style={{ fontWeight: 800, fontSize: 16, color: '#542eb5', marginBottom: 6 }}>
                 Updating…
               </div>
