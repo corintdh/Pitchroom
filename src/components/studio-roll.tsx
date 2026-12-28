@@ -331,8 +331,18 @@ export function StudioRoll({
                   aria-pressed={isSelected}
                   onPointerDown={event => onNoteDown(event, note)}
                   onPointerMove={onNoteMove}
-                  onPointerUp={event => onNoteUp(event, note)}
-                  onPointerCancel={onNoteCancel}
+                  onPointerUp={event => {
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                    onNoteUp(event, note)
+                  }}
+                  onPointerCancel={event => {
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                    onNoteCancel()
+                  }}
                   onLostPointerCapture={onNoteCancel}
                   onClick={event => {
                     event.stopPropagation()
