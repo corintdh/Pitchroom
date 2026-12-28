@@ -9,9 +9,12 @@ import {
 } from '@/lib/pitchroom/vocoder-notes'
 import { ROW_HEIGHT } from './studio-roll'
 
+export type VocoderRollTool = 'draw' | 'playhead'
+
 type VocoderRollProps = {
   notes: CarrierNote[]
   selectedIds: string[]
+  rollTool: VocoderRollTool
   position: number
   playing: boolean
   duration: number
@@ -27,6 +30,9 @@ type VocoderRollProps = {
 }
 
 type Interaction =
+  | {
+      kind: 'scrub'
+    }
   | {
       kind: 'draw'
       pitch: number
@@ -71,6 +77,7 @@ function rulerLabel(seconds: number, step: number) {
 export function VocoderRoll({
   notes,
   selectedIds,
+  rollTool,
   position,
   playing,
   duration,
@@ -119,9 +126,12 @@ export function VocoderRoll({
     }
   }, [horizon, playing, position])
 
-  function seekFromEvent(event: MouseEvent<HTMLDivElement>) {
+  function seekFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<HTMLDivElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
-    onSeek(Math.max(0, Math.min(duration, ((event.clientX - bounds.left) / bounds.width) * horizon)))
+    const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
+    const rawSec = relX * horizon
+    const snapped = snapSeconds(rawSec, gridStep, freeMove, duration)
+    onSeek(Math.max(0, Math.min(duration, snapped)))
   }
 
   function isBlackKey(pitch: number) {
@@ -134,9 +144,17 @@ export function VocoderRoll({
 
     const bounds = gridRef.current.getBoundingClientRect()
     const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
+    const rawSec = relX * horizon
+
+    if (rollTool === 'playhead') {
+      gridRef.current.setPointerCapture(event.pointerId)
+      onSeek(Math.max(0, Math.min(duration, snapSeconds(rawSec, gridStep, freeMove, duration))))
+      setInteraction({ kind: 'scrub' })
+      return
+    }
+
     const relY = clamp(event.clientY - bounds.top, 0, pitches.length * ROW_HEIGHT - 1)
     const clickedPitch = clamp(HIGH_PITCH - Math.floor(relY / ROW_HEIGHT), LOW_PITCH, HIGH_PITCH)
-    const rawSec = relX * horizon
     const startSec = snapSeconds(rawSec, gridStep, freeMove, Math.max(0, duration - 0.05))
 
     gridRef.current.setPointerCapture(event.pointerId)
@@ -205,6 +223,12 @@ export function VocoderRoll({
   function onGridPointerMove(event: PointerEvent<HTMLDivElement>) {
     if (!interaction || !gridRef.current) return
     const bounds = gridRef.current.getBoundingClientRect()
+
+    if (interaction.kind === 'scrub') {
+      const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
+      onSeek(Math.max(0, Math.min(duration, snapSeconds(relX * horizon, gridStep, freeMove, duration))))
+      return
+    }
 
     if (interaction.kind === 'draw') {
       const relX = clamp((event.clientX - bounds.left) / bounds.width, 0, 1)
@@ -362,7 +386,11 @@ export function VocoderRoll({
           <div
             ref={gridRef}
             className="pr-pitch-grid"
-            style={{ height: pitches.length * ROW_HEIGHT, cursor: 'crosshair', position: 'relative' }}
+            style={{
+              height: pitches.length * ROW_HEIGHT,
+              cursor: rollTool === 'playhead' ? 'ew-resize' : 'crosshair',
+              position: 'relative',
+            }}
             onPointerDown={onGridPointerDown}
             onPointerMove={onGridPointerMove}
             onPointerUp={finishInteraction}
