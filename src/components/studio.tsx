@@ -134,9 +134,11 @@ function durationText(seconds: number) {
   return seconds < 60 ? seconds.toFixed(2) + ' s' : clock(seconds)
 }
 
-function nextFrame() {
+function waitForPaint() {
   return new Promise<void>(resolve => {
-    window.requestAnimationFrame(() => resolve())
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => resolve(), 24)
+    })
   })
 }
 
@@ -402,7 +404,7 @@ export function Studio() {
     }
     setBusy(mode === 'vocoder' ? 'Updating vocoder audio — please wait…' : 'Updating audio — please wait…')
     try {
-      await nextFrame()
+      await waitForPaint()
       return getMix()
     } finally {
       setBusy('')
@@ -413,9 +415,9 @@ export function Studio() {
     if (busy) return
     setBusy(label)
     try {
-      await nextFrame()
+      await waitForPaint()
       action()
-      await nextFrame()
+      await waitForPaint()
     } finally {
       setBusy('')
     }
@@ -788,6 +790,7 @@ export function Studio() {
     if (!file || busy) return
     setBusy('Importing MIDI carrier notes…')
     try {
+      await waitForPaint()
       const parsed = await parseMidiFile(file, rhythm.bpm)
       if (!parsed.length) {
         setNotice({ type: 'info', message: 'No note events were found in that MIDI file.' })
@@ -898,6 +901,7 @@ export function Studio() {
     setBusy(asProject ? 'Opening project…' : 'Detecting vocal notes…')
     setNotice(null)
     try {
+      await waitForPaint()
       let track: AudioTrack
       let nextNotes: VocalNote[]
       let name: string
@@ -979,6 +983,7 @@ export function Studio() {
       void (async () => {
         setBusy('Importing MIDI carrier notes…')
         try {
+          await waitForPaint()
           const parsed = await parseMidiFile(file, rhythm.bpm)
           commitCarrier([...carrierNotes, ...parsed])
           setSelectedCarrierIds(parsed.map(n => n.id))
@@ -1009,7 +1014,7 @@ export function Studio() {
     if (busy) return
     setBusy(mode === 'vocoder' ? 'Rendering vocoder WAV…' : 'Rendering tuned WAV…')
     try {
-      await nextFrame()
+      await waitForPaint()
       const suffix = mode === 'vocoder' ? ' - vocoder' : ' - tuned'
       downloadFile(encodeWav(getMix()), session.name + suffix, '.wav')
       setNotice({ type: 'success', message: `Your ${mode === 'vocoder' ? 'vocoder' : 'tuned'} WAV was downloaded.` })
