@@ -73,6 +73,24 @@ function toCarrierChord(chord: ResolvedChord): CarrierChordInput {
   }
 }
 
+function getChordPreviewPitches(chord: CarrierChordInput, baseMidi = 60): number[] {
+  const rootMidi = clamp(baseMidi + chord.rootIndex, MIN_PITCH, MAX_PITCH)
+  const pitches: number[] = []
+
+  if (chord.bassIndex !== undefined) {
+    let bassMidi = Math.floor(rootMidi / 12) * 12 + chord.bassIndex
+    while (bassMidi >= rootMidi) bassMidi -= 12
+    pitches.push(clamp(bassMidi, MIN_PITCH, MAX_PITCH))
+  }
+
+  for (const semi of chord.intervals) {
+    const midi = clamp(rootMidi + semi, MIN_PITCH, MAX_PITCH)
+    if (!pitches.includes(midi)) pitches.push(midi)
+  }
+
+  return pitches
+}
+
 function resolveDefaultTalkboxPreset(): VocoderPreset {
   const keys = Object.keys(VOCODER_PRESET_LABELS) as VocoderPreset[]
   const talkboxMatch = keys.find(key => key.toLowerCase().includes('talkbox'))
@@ -286,6 +304,7 @@ export function Studio() {
   const loadedMidi = useRef<HTMLInputElement>(null)
   const lastEdit = useRef<string | null>(null)
   const dropDepth = useRef(0)
+  const chordPreviewTimers = useRef<number[]>([])
 
   const audio = usePlayback()
   const notes = history.notes
@@ -449,12 +468,24 @@ export function Studio() {
     void audio.auditionKey(pitch).catch(reportAudioError)
   }
 
-  function previewChord(chord: ResolvedChord) {
+  function previewChord(chord: CarrierChordInput | ResolvedChord) {
     if (!previewEnabled || busy) return
-    const freqs = previewChordFrequencies(toCarrierChord(chord), 60)
-    if (freqs[0]) {
-      void audio.auditionKey(60 + chord.rootIndex).catch(reportAudioError)
+    const carrierChord = toCarrierChord(chord as ResolvedChord)
+    const freqs = previewChordFrequencies(carrierChord, 60)
+    if (!freqs.length) return
+
+    for (const id of chordPreviewTimers.current) {
+      window.clearTimeout(id)
     }
+    chordPreviewTimers.current = []
+
+    const pitches = getChordPreviewPitches(carrierChord, 60)
+    pitches.forEach((pitch, index) => {
+      const timerId = window.setTimeout(() => {
+        void audio.auditionKey(pitch).catch(reportAudioError)
+      }, index * 35)
+      chordPreviewTimers.current.push(timerId)
+    })
   }
 
   async function togglePlay() {
@@ -972,7 +1003,12 @@ export function Studio() {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => handleShortcut(event)
     window.addEventListener('keydown', listener)
-    return () => window.removeEventListener('keydown', listener)
+    return () => {
+      window.removeEventListener('keydown', listener)
+      for (const id of chordPreviewTimers.current) {
+        window.clearTimeout(id)
+      }
+    }
   }, [])
 
   const isMulti = selectedNotes.length > 1
@@ -1757,12 +1793,11 @@ export function Studio() {
                                 disabled={!!busy}
                                 style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
                                 onMouseEnter={() => {
-                                  if (!previewEnabled || busy) return
-                                  const freqs = previewChordFrequencies(carrierChord, 60)
-                                  if (freqs[0]) void audio.auditionKey(60 + ch.rootIndex).catch(() => {})
+                                  previewChord(carrierChord)
                                 }}
                                 onClick={() => {
                                   setActiveChord(ch)
+                                  previewChord(carrierChord)
                                   insertChordOntoCarrier(carrierChord)
                                 }}
                               >
@@ -2242,3 +2277,4 @@ function Guide() {
     </Dialog>
   )
 }
+```[cite: 2]
