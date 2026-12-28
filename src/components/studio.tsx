@@ -64,6 +64,14 @@ const QUICK_CHORDS: CarrierChordInput[] = [
   { name: 'Am7/E', rootIndex: 9, intervals: [0, 3, 7, 10], bassIndex: 4 },
 ]
 
+function resolveDefaultTalkboxPreset(): VocoderPreset {
+  const keys = Object.keys(VOCODER_PRESET_LABELS) as VocoderPreset[]
+  const talkboxMatch = keys.find(key => key.toLowerCase().includes('talkbox'))
+  if (talkboxMatch) return talkboxMatch
+  if (keys.includes('classic-saw' as VocoderPreset)) return 'classic-saw' as VocoderPreset
+  return keys[0] ?? ('classic-saw' as VocoderPreset)
+}
+
 function createSilentTrack(seconds = EMPTY_SECONDS, sampleRate = 44100): AudioTrack {
   const safeSeconds = clamp(seconds, 1, MAX_EMPTY_SECONDS)
   return {
@@ -98,9 +106,17 @@ function durationText(seconds: number) {
   return seconds < 60 ? seconds.toFixed(2) + ' s' : clock(seconds)
 }
 
+function nextFrame() {
+  return new Promise<void>(resolve => {
+    window.requestAnimationFrame(() => resolve())
+  })
+}
+
 export function Studio() {
+  const defaultTalkbox = useMemo(() => resolveDefaultTalkboxPreset(), [])
+
   const [started, setStarted] = useState(false)
-  const [mode, setMode] = useState<StudioMode>('vocal')
+  const [mode, setMode] = useState<StudioMode>('vocoder')
   const [history, setHistory] = useState<EditHistory>({ past: [], notes: [], future: [] })
   const [carrierHistory, setCarrierHistory] = useState<CarrierHistory>({ past: [], notes: [], future: [] })
   const [notesVersion, setNotesVersion] = useState(0)
@@ -109,7 +125,7 @@ export function Studio() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selectedCarrierIds, setSelectedCarrierIds] = useState<string[]>([])
   const [tool, setTool] = useState<StudioTool>('select')
-  const [rollTool, setRollTool] = useState<VocoderRollTool>('draw')
+  const [rollTool, setRollTool] = useState<VocoderRollTool>('select')
   const [setToMode, setSetToMode] = useState(false)
   const [armedPitch, setArmedPitch] = useState<number | null>(null)
   const [scaleRoot, setScaleRoot] = useState<number>(0)
@@ -127,7 +143,7 @@ export function Studio() {
   const [vocalDb, setVocalDb] = useState(0)
   const [vocoderEnabled, setVocoderEnabled] = useState(true)
   const [vocoderDb, setVocoderDb] = useState(0)
-  const [vocoderPreset, setVocoderPreset] = useState<VocoderPreset>('classic-saw')
+  const [vocoderPreset, setVocoderPreset] = useState<VocoderPreset>(defaultTalkbox)
   const [gridDivision, setGridDivision] = useState<GridSubdivision>('1/8')
   const [freeMove, setFreeMove] = useState(false)
   const [selectedChordName, setSelectedChordName] = useState(QUICK_CHORDS[0].name)
@@ -153,6 +169,13 @@ export function Studio() {
       // ignore storage errors
     }
   }, [mode])
+
+  function enterVocoderMode() {
+    audio.pause()
+    setMode('vocoder')
+    setRollTool('select')
+    setVocoderPreset(defaultTalkbox)
+  }
 
   async function handleContactSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -215,6 +238,7 @@ export function Studio() {
     audio.stopPreview()
     clearDrag()
     lastEdit.current = null
+    mixCache.current = null
     setProjectId(item.id)
     setHistory({ past: [], notes: item.notes, future: [] })
     setCarrierHistory({ past: [], notes: [], future: [] })
@@ -232,6 +256,7 @@ export function Studio() {
     setArmedPitch(null)
     setZoom(1)
     setTool('select')
+    setRollTool('select')
     setCompareOriginal(false)
     audio.updatePosition(0)
     setStarted(true)
@@ -300,9 +325,8 @@ export function Studio() {
     return silentTrack.current
   }
 
-  function getMix(): AudioTrack {
-    const source = getSource()
-    const cacheKey = [
+  function buildMixKey() {
+    return [
       session.revision,
       duration.toFixed(2),
       mode,
@@ -314,6 +338,11 @@ export function Studio() {
       vocoderEnabled ? 1 : 0,
       vocoderDb,
     ].join('::')
+  }
+
+  function getMix(): AudioTrack {
+    const source = getSource()
+    const cacheKey = buildMixKey()
 
     if (mixCache.current?.key === cacheKey) {
       return mixCache.current.track
@@ -335,12 +364,28 @@ export function Studio() {
     return finalTrack
   }
 
+  async function prepareTrackForPlayback(useOriginal: boolean): Promise<AudioTrack> {
+    if (useOriginal) return getSource()
+    const cacheKey = buildMixKey()
+    if (mixCache.current?.key === cacheKey) {
+      return mixCache.current.track
+    }
+    setBusy(mode === 'vocoder' ? 'Updating vocoder audio — please wait…' : 'Updating audio — please wait…')
+    try {
+      await nextFrame()
+      return getMix()
+    } finally {
+      setBusy('')
+    }
+  }
+
   function startNewProject() {
     if (busy) return
     audio.pause()
     audio.stopPreview()
     clearDrag()
     lastEdit.current = null
+    mixCache.current = null
     setHistory({ past: [], notes: [], future: [] })
     setCarrierHistory({ past: [], notes: [], future: [] })
     setNotesVersion(v => v + 1)
@@ -357,6 +402,8 @@ export function Studio() {
     setArmedPitch(null)
     setZoom(1)
     setTool('select')
+    setRollTool('select')
+    setVocoderPreset(defaultTalkbox)
     setCompareOriginal(false)
     audio.updatePosition(0)
     setProjectId(crypto.randomUUID())
@@ -365,7 +412,7 @@ export function Studio() {
     setNotice({
       type: 'info',
       message: mode === 'vocoder'
-        ? 'Started a blank Vocoder project. Draw carrier notes, insert chords, or import MIDI—no audio file required.'
+        ? 'Started a blank Vocoder project in Talkbox mode. Select, draw carrier notes, insert chords, or import MIDI.'
         : 'Started a blank project. Import an audio file or drop one anywhere to detect notes.',
     })
   }
@@ -397,34 +444,46 @@ export function Studio() {
     void audio.auditionKey(pitch).catch(reportAudioError)
   }
 
-  function togglePlay() {
+  async function togglePlay() {
     if (busy) return
     if (audio.playing) {
       audio.pause()
       return
     }
     try {
-      void audio.play(compareOriginal ? getSource() : getMix()).catch(reportAudioError)
+      const track = await prepareTrackForPlayback(compareOriginal)
+      await audio.play(track)
     } catch {
       reportAudioError()
     }
   }
 
-  function seek(position: number) {
+  async function seek(position: number) {
     if (busy) return
     if (!audio.playing || position >= duration) {
       audio.pause()
       audio.updatePosition(position)
       return
     }
-    void audio.play(compareOriginal ? getSource() : getMix(), position).catch(reportAudioError)
+    try {
+      const track = await prepareTrackForPlayback(compareOriginal)
+      await audio.play(track, position)
+    } catch {
+      reportAudioError()
+    }
   }
 
-  function compare() {
+  async function compare() {
+    if (busy) return
     const next = !compareOriginal
     setCompareOriginal(next)
     if (audio.playing) {
-      void audio.play(next ? getSource() : getMix(), audio.currentTime()).catch(reportAudioError)
+      try {
+        const track = await prepareTrackForPlayback(next)
+        await audio.play(track, audio.currentTime())
+      } catch {
+        reportAudioError()
+      }
     }
   }
 
@@ -770,6 +829,7 @@ export function Studio() {
         name = file.name.replace(/\.[^.]+$/, '') || 'Vocal recording'
       }
       lastEdit.current = null
+      mixCache.current = null
       setHistory({ past: [], notes: nextNotes, future: [] })
       setCarrierHistory({ past: [], notes: [], future: [] })
       setNotesVersion(v => v + 1)
@@ -781,6 +841,7 @@ export function Studio() {
       setArmedPitch(null)
       setZoom(1)
       setTool('select')
+      setRollTool('select')
       setCompareOriginal(false)
       audio.updatePosition(0)
       setProjectId(crypto.randomUUID())
@@ -824,7 +885,7 @@ export function Studio() {
     if (!file) return
     const lower = file.name.toLowerCase()
     if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
-      setMode('vocoder')
+      enterVocoderMode()
       void (async () => {
         setBusy('Importing MIDI carrier notes…')
         try {
@@ -854,14 +915,18 @@ export function Studio() {
     }
   }
 
-  function exportAudio() {
+  async function exportAudio() {
     if (busy) return
+    setBusy(mode === 'vocoder' ? 'Rendering vocoder WAV…' : 'Rendering tuned WAV…')
     try {
+      await nextFrame()
       const suffix = mode === 'vocoder' ? ' - vocoder' : ' - tuned'
       downloadFile(encodeWav(getMix()), session.name + suffix, '.wav')
       setNotice({ type: 'success', message: `Your ${mode === 'vocoder' ? 'vocoder' : 'tuned'} WAV was downloaded.` })
     } catch {
       setNotice({ type: 'error', message: 'The WAV could not be exported.' })
+    } finally {
+      setBusy('')
     }
   }
 
@@ -876,7 +941,7 @@ export function Studio() {
       traverseHistory(event.shiftKey ? 'redo' : 'undo')
     } else if (event.code === 'Space' && !(event.target instanceof HTMLElement && event.target.closest('button, a'))) {
       event.preventDefault()
-      togglePlay()
+      void togglePlay()
     } else if ((event.key === 'Delete' || event.key === 'Backspace') && (mode === 'vocoder' ? selectedCarrierSet.size > 0 : selectedSet.size > 0)) {
       event.preventDefault()
       deleteSelectedNotes()
@@ -931,7 +996,7 @@ export function Studio() {
                 <button type="button" className="pr-button pr-button-save" disabled={!!busy} onClick={save} title="Save project" aria-label="Save project">
                   <Save size={16} aria-hidden="true" /><span>Save project</span>
                 </button>
-                <button type="button" className="pr-button pr-primary" disabled={!!busy} onClick={exportAudio} title="Export WAV">
+                <button type="button" className="pr-button pr-primary" disabled={!!busy} onClick={() => void exportAudio()} title="Export WAV">
                   <Download size={16} aria-hidden="true" /><span>Export WAV</span>
                 </button>
               </>
@@ -1005,7 +1070,7 @@ export function Studio() {
                   type="button"
                   className={'pr-mode-pill' + (mode === 'vocoder' ? ' is-active' : '')}
                   aria-pressed={mode === 'vocoder'}
-                  onClick={() => setMode('vocoder')}
+                  onClick={enterVocoderMode}
                 >
                   <Layers size={15} aria-hidden="true" />
                   <span>Vocoder</span>
@@ -1116,10 +1181,7 @@ export function Studio() {
                     className={'pr-mode-tab' + (mode === 'vocoder' ? ' is-active' : '')}
                     aria-pressed={mode === 'vocoder'}
                     disabled={!!busy}
-                    onClick={() => {
-                      audio.pause()
-                      setMode('vocoder')
-                    }}
+                    onClick={enterVocoderMode}
                   >
                     Vocoder
                   </button>
@@ -1171,6 +1233,7 @@ export function Studio() {
                         type="button"
                         className={'pr-mixer-mute' + (vocalEnabled ? ' is-on' : '')}
                         aria-pressed={vocalEnabled}
+                        disabled={!!busy}
                         onClick={() => {
                           audio.pause()
                           setVocalEnabled(v => !v)
@@ -1187,7 +1250,7 @@ export function Studio() {
                           min={-24}
                           max={6}
                           value={vocalDb}
-                          disabled={!vocalEnabled}
+                          disabled={!vocalEnabled || !!busy}
                           onChange={e => {
                             audio.pause()
                             setVocalDb(Number(e.currentTarget.value))
@@ -1201,6 +1264,7 @@ export function Studio() {
                         type="button"
                         className={'pr-mixer-mute' + (vocoderEnabled ? ' is-on' : '')}
                         aria-pressed={vocoderEnabled}
+                        disabled={!!busy}
                         onClick={() => {
                           audio.pause()
                           setVocoderEnabled(v => !v)
@@ -1217,7 +1281,7 @@ export function Studio() {
                           min={-24}
                           max={6}
                           value={vocoderDb}
-                          disabled={!vocoderEnabled}
+                          disabled={!vocoderEnabled || !!busy}
                           onChange={e => {
                             audio.pause()
                             setVocoderDb(Number(e.currentTarget.value))
@@ -1231,6 +1295,7 @@ export function Studio() {
                       <select
                         id="pr-vocoder-preset"
                         className="pr-select"
+                        disabled={!!busy}
                         value={vocoderPreset}
                         onChange={e => {
                           audio.pause()
@@ -1355,7 +1420,7 @@ export function Studio() {
                       notes={notes} high={high} low={low} selectedIds={selectedIds} drag={dragDisplay}
                       setToMode={setToMode} armedPitch={armedPitch}
                       position={audio.position} playing={audio.playing} duration={duration} peaks={session.peaks} zoom={zoom} tool={tool} session={session.revision}
-                      onSeek={seek} onPiano={handlePianoKey} onSelectIds={setSelectedIds}
+                      onSeek={pos => void seek(pos)} onPiano={handlePianoKey} onSelectIds={setSelectedIds}
                       onNoteDown={onNoteDown} onNoteMove={onNoteMove} onNoteUp={onNoteUp} onNoteCancel={clearDrag}
                       onNoteClick={onNoteClick} onNoteArrow={(note, amount) => moveNote(note, note.pitch + amount)}
                     />
@@ -1378,6 +1443,16 @@ export function Studio() {
                           type="button"
                           className="pr-tool"
                           disabled={!!busy}
+                          aria-pressed={rollTool === 'select'}
+                          onClick={() => setRollTool('select')}
+                        >
+                          <MousePointer2 size={15} aria-hidden="true" />
+                          <span>Select</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="pr-tool"
+                          disabled={!!busy}
                           aria-pressed={rollTool === 'draw'}
                           onClick={() => setRollTool('draw')}
                         >
@@ -1391,7 +1466,7 @@ export function Studio() {
                           aria-pressed={rollTool === 'playhead'}
                           onClick={() => setRollTool('playhead')}
                         >
-                          <MousePointer2 size={15} aria-hidden="true" />
+                          <Crosshair size={15} aria-hidden="true" />
                           <span>Move Playhead</span>
                         </button>
                       </div>
@@ -1485,9 +1560,23 @@ export function Studio() {
                       gridDivision={gridDivision}
                       freeMove={freeMove}
                       session={session.revision}
+                      isUpdating={!!busy}
+                      updatingLabel={busy || 'Updating vocoder audio — please wait…'}
+                      defaultToTalkbox={true}
+                      onModeChange={nextMode => {
+                        if (nextMode === 'vocal' || nextMode === 'vocoder') {
+                          setMode(nextMode)
+                        }
+                      }}
                       onChangeNotes={(next, mergeKey) => commitCarrier(next, mergeKey)}
                       onSelectIds={setSelectedCarrierIds}
-                      onSeek={seek}
+                      onDeleteSelected={ids => {
+                        if (busy || !ids.length) return
+                        const idSet = new Set(ids)
+                        commitCarrier(carrierNotes.filter(n => !idSet.has(n.id)))
+                        setSelectedCarrierIds([])
+                      }}
+                      onSeek={pos => void seek(pos)}
                       onAuditionPitch={auditionCarrierPitch}
                     />
                   </>
@@ -1499,19 +1588,19 @@ export function Studio() {
                       audio.pause()
                       audio.updatePosition(0)
                     }}><SkipBack size={17} fill="currentColor" /></button>
-                    <button type="button" className="pr-play" aria-label={audio.playing ? 'Pause' : 'Play'} title={audio.playing ? 'Pause' : 'Play (Space)'} disabled={!!busy} onClick={togglePlay}>
+                    <button type="button" className="pr-play" aria-label={audio.playing ? 'Pause' : 'Play'} title={audio.playing ? 'Pause' : 'Play (Space)'} disabled={!!busy} onClick={() => void togglePlay()}>
                       {audio.playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
                     </button>
                   </div>
                   <div className="pr-time"><b>{clock(audio.position)}</b><span>/</span>{clock(duration)}</div>
                   <div className="pr-transport-end">
-                    <button type="button" className="pr-compare" aria-pressed={compareOriginal} title="Listen to the original recording" disabled={!!busy} onClick={compare}><Headphones size={15} aria-hidden="true" /><span>Original</span></button>
+                    <button type="button" className="pr-compare" aria-pressed={compareOriginal} title="Listen to the original recording" disabled={!!busy} onClick={() => void compare()}><Headphones size={15} aria-hidden="true" /><span>Original</span></button>
                     <span className="pr-divider" aria-hidden="true" />
                     <div className="pr-zoom" role="group" aria-label="Timeline zoom">
                       <ZoomIn size={16} className="pr-zoom-label" aria-hidden="true" />
-                      <button type="button" className="pr-icon" aria-label="Zoom out" onClick={() => setZoom(value => zoomLevels[Math.max(0, zoomLevels.indexOf(value) - 1)])} disabled={zoom === 1}><Minus size={14} /></button>
-                      <button type="button" className="pr-zoom-level" title="Reset zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
-                      <button type="button" className="pr-icon" aria-label="Zoom in" onClick={() => setZoom(value => zoomLevels[Math.min(zoomLevels.length - 1, zoomLevels.indexOf(value) + 1)])} disabled={zoom === zoomLevels.at(-1)}><Plus size={14} /></button>
+                      <button type="button" className="pr-icon" aria-label="Zoom out" disabled={!!busy || zoom === 1} onClick={() => setZoom(value => zoomLevels[Math.max(0, zoomLevels.indexOf(value) - 1)])}><Minus size={14} /></button>
+                      <button type="button" className="pr-zoom-level" title="Reset zoom" disabled={!!busy} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+                      <button type="button" className="pr-icon" aria-label="Zoom in" disabled={!!busy || zoom === zoomLevels.at(-1)} onClick={() => setZoom(value => zoomLevels[Math.min(zoomLevels.length - 1, zoomLevels.indexOf(value) + 1)])}><Plus size={14} /></button>
                     </div>
                   </div>
                 </div>
@@ -1526,7 +1615,7 @@ export function Studio() {
                     </div>
                     <div className="pr-inspector-body" style={{ display: 'grid', gap: 12 }}>
                       <p style={{ margin: 0, fontSize: 12.5, color: 'var(--pr-muted)', lineHeight: 1.5 }}>
-                        Use <strong>Draw Note</strong> to drag notes onto the roll or <strong>Move Playhead</strong> to park the playhead anywhere, then insert chords or press Play.
+                        Use <strong>Select</strong> to pick or drag notes, <strong>Draw Note</strong> to place notes, or <strong>Move Playhead</strong> to park the playhead anywhere, then insert chords or press Play.
                       </p>
 
                       <div style={{ display: 'grid', gap: 6 }}>
@@ -1537,9 +1626,10 @@ export function Studio() {
                               key={ch.name}
                               type="button"
                               className="pr-button"
+                              disabled={!!busy}
                               style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
                               onMouseEnter={() => {
-                                if (!previewEnabled) return
+                                if (!previewEnabled || busy) return
                                 const freqs = previewChordFrequencies(ch, 60)
                                 if (freqs[0]) void audio.auditionKey(60 + ch.rootIndex).catch(() => {})
                               }}
@@ -1753,6 +1843,56 @@ export function Studio() {
             <a href={licenseUrl} download="LICENSE.txt">License Terms · All Rights Reserved</a>
           </span>
         </footer>
+
+        {busy && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-live="polite"
+            aria-label="Updating audio"
+            onPointerDown={e => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            onClick={e => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 999,
+              background: 'rgba(20, 17, 29, 0.52)',
+              backdropFilter: 'blur(3px)',
+              display: 'grid',
+              placeItems: 'center',
+              padding: 16,
+              pointerEvents: 'auto',
+              touchAction: 'none',
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 380,
+                background: '#ffffff',
+                borderRadius: 16,
+                border: '1px solid rgba(104, 65, 207, 0.2)',
+                boxShadow: '0 22px 54px rgba(20, 17, 29, 0.28)',
+                padding: '22px 24px',
+                textAlign: 'center',
+                color: '#1b152a',
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 16, color: '#542eb5', marginBottom: 6 }}>
+                Updating…
+              </div>
+              <p style={{ margin: 0, fontSize: 13.5, color: '#4e465e', lineHeight: 1.5 }}>
+                {busy}
+              </p>
+            </div>
+          </div>
+        )}
 
         {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file, MIDI, or Pitchroom project</div>}
         {contactOpen && (
@@ -1990,95 +2130,4 @@ export function Studio() {
               display: flex;
               flex-wrap: wrap;
               justify-content: center;
-              gap: 8px;
-              width: 100%;
-            }
-            .pr-file-actions .pr-button {
-              flex: 1 1 auto;
-              min-width: 125px;
-              justify-content: center;
-              font-size: 12.5px;
-              padding: 0 10px;
-              height: 36px;
-            }
-            .pr-main { padding: 0 14px; }
-            .pr-landing { padding: 24px 0 28px; gap: 36px; }
-            .pr-hero-card { padding: 36px 18px 32px; border-radius: 18px; }
-            .pr-hero-pill { font-size: 9.5px; padding: 5px 11px; max-width: 100%; text-align: center; }
-            .pr-hero-subtitle { font-size: 14.5px; margin-bottom: 24px; }
-            .pr-hero-actions, .pr-about-grid { grid-template-columns: 1fr; width: 100%; }
-            .pr-hero-dropzone { flex-direction: column; text-align: center; padding: 12px 14px; font-size: 12px; }
-            .pr-about-header h2 { font-size: 24px; }
-            .pr-footer { flex-direction: column; text-align: center; justify-content: center; padding: 18px 14px 28px; }
-            .pr-footer span { justify-content: center; flex-wrap: wrap; }
-          }
-          .pr-footer {
-            max-width: 1040px;
-            margin: 24px auto 0;
-            padding: 20px 0 32px;
-            border-top: 1px solid #e5e0ee;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 16px;
-            color: #645c73;
-            font-size: 12.5px;
-          }
-          .pr-footer span {
-            display: inline-flex;
-            align-items: center;
-            gap: 7px;
-          }
-          .pr-footer a {
-            color: #6841cf;
-            font-weight: 600;
-            text-decoration: none;
-          }
-          .pr-footer a:hover {
-            text-decoration: underline;
-          }
-        `}</style>
-      </main>
-    </div>
-  )
-}
-
-function EffectSlider({ id, label, value, min, max, unit, disabled, change, done }: {
-  id: string; label: string; value: number; min: number; max: number; unit: string; disabled: boolean
-  change: (value: number) => void; done: () => void
-}) {
-  return (
-    <div className="pr-field">
-      <div className="pr-field-head"><label htmlFor={id}>{label}</label><output htmlFor={id}>{value}{unit}</output></div>
-      <input
-        className="pr-range" id={id} type="range" value={value} min={min} max={max} disabled={disabled}
-        aria-valuetext={value + unit} onChange={event => change(Number(event.currentTarget.value))}
-        onPointerDown={done} onPointerUp={done} onPointerCancel={done} onBlur={done} onKeyUp={done}
-        style={{ backgroundSize: ((value - min) / (max - min)) * 100 + '% 100%' }}
-      />
-    </div>
-  )
-}
-
-function Guide() {
-  return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <button type="button" className="pr-button pr-guide-button"><CircleHelp size={17} aria-hidden="true" /><span>Quick guide</span></button>
-      </DialogTrigger>
-      <DialogContent className="pr-guide-dialog">
-        <DialogHeader>
-          <DialogTitle>Get started with Pitchroom</DialogTitle>
-          <DialogDescription>Import a solo vocal, open a saved project, or start fresh.</DialogDescription>
-        </DialogHeader>
-        <ol>
-          <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection, or switch to Vocoder mode to shape vocals through synth chords.</p></div></li>
-          <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Select and edit notes</strong><p>Click a note, press and drag across empty space to box-select multiple notes, or click Select all.</p></div></li>
-          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note, Scale snap &amp; Vocoder</strong><p>Use Set to + tap any piano key twice to lock selected notes, snap to a scale, or draw/import MIDI carrier notes in Vocoder mode.</p></div></li>
-        </ol>
-        <DialogClose asChild><button type="button" className="pr-button pr-primary">Got it</button></DialogClose>
-      </DialogContent>
-    </Dialog>
-  )
-}
+              gap: 8px
