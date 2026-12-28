@@ -50,6 +50,7 @@ type DragState = {
 type Notice = { type: 'success' | 'error' | 'info'; message: string }
 
 const EMPTY_SECONDS = 16
+const MAX_EMPTY_SECONDS = 60
 const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
 const SAVED_CHORDS_KEY = 'pitchroom.savedChords.v1'
 
@@ -64,9 +65,10 @@ const QUICK_CHORDS: CarrierChordInput[] = [
 ]
 
 function createSilentTrack(seconds = EMPTY_SECONDS, sampleRate = 44100): AudioTrack {
+  const safeSeconds = clamp(seconds, 1, MAX_EMPTY_SECONDS)
   return {
     sampleRate,
-    channels: [new Float32Array(Math.max(1, Math.round(seconds * sampleRate)))],
+    channels: [new Float32Array(Math.max(1, Math.round(safeSeconds * sampleRate)))],
   }
 }
 
@@ -101,6 +103,8 @@ export function Studio() {
   const [mode, setMode] = useState<StudioMode>('vocal')
   const [history, setHistory] = useState<EditHistory>({ past: [], notes: [], future: [] })
   const [carrierHistory, setCarrierHistory] = useState<CarrierHistory>({ past: [], notes: [], future: [] })
+  const [notesVersion, setNotesVersion] = useState(0)
+  const [carrierVersion, setCarrierVersion] = useState(0)
   const [session, setSession] = useState<Session>({ name: 'Untitled project', track: null, peaks: EMPTY_PEAKS, revision: 0 })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selectedCarrierIds, setSelectedCarrierIds] = useState<string[]>([])
@@ -214,6 +218,8 @@ export function Studio() {
     setProjectId(item.id)
     setHistory({ past: [], notes: item.notes, future: [] })
     setCarrierHistory({ past: [], notes: [], future: [] })
+    setNotesVersion(v => v + 1)
+    setCarrierVersion(v => v + 1)
     setSession(prev => ({
       name: item.name,
       track: item.track,
@@ -258,7 +264,9 @@ export function Studio() {
   const gridStep = useMemo(() => gridStepSeconds(rhythm.bpm, gridDivision), [rhythm.bpm, gridDivision])
   const maxCarrierEnd = useMemo(() => carrierNotes.reduce((m, n) => Math.max(m, n.end), 0), [carrierNotes])
   const baseDuration = session.track ? trackDuration(session.track) : EMPTY_SECONDS
-  const duration = Math.max(baseDuration, Math.ceil(maxCarrierEnd + 1))
+  const duration = session.track
+    ? Math.max(baseDuration, Math.ceil(maxCarrierEnd + 1))
+    : Math.min(Math.max(baseDuration, Math.ceil(maxCarrierEnd + 1)), MAX_EMPTY_SECONDS)
 
   const lowest = Math.min(60, ...notes.map(note => note.pitch))
   const highest = Math.max(76, ...notes.map(note => note.pitch))
@@ -298,10 +306,8 @@ export function Studio() {
       session.revision,
       duration.toFixed(2),
       mode,
-      notes.length,
-      notes.map(n => `${n.id}:${n.pitch}:${n.start.toFixed(3)}:${n.end.toFixed(3)}:${n.gain}:${n.vibrato}:${n.tuneCents ?? 0}:${n.slideMs ?? 0}:${n.harmony ? 1 : 0}`).join('|'),
-      carrierNotes.length,
-      carrierNotes.map(c => `${c.id}:${c.pitch}:${c.start.toFixed(3)}:${c.end.toFixed(3)}:${c.gainDb}`).join('|'),
+      notesVersion,
+      carrierVersion,
       vocoderPreset,
       vocalEnabled ? 1 : 0,
       vocalDb,
@@ -317,7 +323,7 @@ export function Studio() {
     const finalTrack = mode === 'vocoder'
       ? renderVocoderTrack(vocalRendered, carrierNotes, {
           preset: vocoderPreset,
-          bands: 16,
+          bands: 8,
           vocalEnabled,
           vocalDb,
           vocoderEnabled,
@@ -337,6 +343,8 @@ export function Studio() {
     lastEdit.current = null
     setHistory({ past: [], notes: [], future: [] })
     setCarrierHistory({ past: [], notes: [], future: [] })
+    setNotesVersion(v => v + 1)
+    setCarrierVersion(v => v + 1)
     setSession(previous => ({
       name: 'Untitled project',
       track: null,
@@ -423,6 +431,7 @@ export function Studio() {
   function commit(next: VocalNote[], mergeKey?: string) {
     audio.pause()
     setCompareOriginal(false)
+    setNotesVersion(v => v + 1)
     const merge = mergeKey != null && mergeKey === lastEdit.current
     lastEdit.current = mergeKey ?? null
     setHistory(previous => ({
@@ -435,6 +444,7 @@ export function Studio() {
   function commitCarrier(next: CarrierNote[], mergeKey?: string) {
     audio.pause()
     setCompareOriginal(false)
+    setCarrierVersion(v => v + 1)
     const merge = mergeKey != null && mergeKey === lastEdit.current
     lastEdit.current = mergeKey ?? null
     setCarrierHistory(previous => ({
@@ -450,6 +460,7 @@ export function Studio() {
       if (!next || busy) return
       audio.pause()
       setCompareOriginal(false)
+      setCarrierVersion(v => v + 1)
       lastEdit.current = null
       setSelectedCarrierIds(current => {
         const valid = current.filter(id => next.some(n => n.id === id))
@@ -465,6 +476,7 @@ export function Studio() {
     if (!next || busy) return
     audio.pause()
     setCompareOriginal(false)
+    setNotesVersion(v => v + 1)
     lastEdit.current = null
     setSelectedIds(current => {
       const valid = current.filter(id => next.some(note => note.id === id))
@@ -760,6 +772,8 @@ export function Studio() {
       lastEdit.current = null
       setHistory({ past: [], notes: nextNotes, future: [] })
       setCarrierHistory({ past: [], notes: [], future: [] })
+      setNotesVersion(v => v + 1)
+      setCarrierVersion(v => v + 1)
       setSession(previous => ({ name, track, peaks: waveform(track), revision: previous.revision + 1 }))
       setSelectedIds(nextNotes[0] ? [nextNotes[0].id] : [])
       setSelectedCarrierIds([])
