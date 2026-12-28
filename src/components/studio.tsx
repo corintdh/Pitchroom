@@ -2064,7 +2064,7 @@ export function Studio() {
           </div>
         )}
         <TutorialModal open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
-        <style>
+        <style>{`
           .pr-brand-btn { background: transparent; border: 0; padding: 0; color: inherit; }
           .pr-mode-choice { display: inline-flex; gap: 8px; padding: 5px; border-radius: 14px; background: #f3eefc; border: 1px solid #e1d7f5; margin-bottom: 20px; }
           .pr-mode-pill { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: #54496a; font-weight: 700; font-size: 13px; cursor: pointer; }
@@ -2130,4 +2130,4 @@ export function Studio() {
               display: flex;
               flex-wrap: wrap;
               justify-content: center;
-              gap: 8px;
+              gap: 8px
