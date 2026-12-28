@@ -449,6 +449,14 @@ export function Studio() {
     void audio.auditionKey(pitch).catch(reportAudioError)
   }
 
+  function previewChord(chord: ResolvedChord) {
+    if (!previewEnabled || busy) return
+    const freqs = previewChordFrequencies(toCarrierChord(chord), 60)
+    if (freqs[0]) {
+      void audio.auditionKey(60 + chord.rootIndex).catch(reportAudioError)
+    }
+  }
+
   async function togglePlay() {
     if (busy) return
     if (audio.playing) {
@@ -1532,29 +1540,38 @@ export function Studio() {
                           onFocus={() => {
                             setChordDropdownOpen(true)
                             setChordActiveIndex(0)
+                            if (chordMatches[0]) previewChord(chordMatches[0])
                           }}
                           onBlur={() => {
                             window.setTimeout(() => setChordDropdownOpen(false), 150)
                           }}
                           onChange={e => {
-                            setChordSearch(e.currentTarget.value)
+                            const nextQuery = e.currentTarget.value
+                            setChordSearch(nextQuery)
                             setChordDropdownOpen(true)
                             setChordActiveIndex(0)
+                            const firstMatch = searchChordLibrary(nextQuery, undefined, savedChords, 12)[0]
+                            if (firstMatch) previewChord(firstMatch)
                           }}
                           onKeyDown={e => {
                             if (!chordMatches.length) return
                             if (e.key === 'ArrowDown') {
                               e.preventDefault()
-                              setChordActiveIndex(i => (i + 1) % chordMatches.length)
+                              const nextIdx = (chordActiveIndex + 1) % chordMatches.length
+                              setChordActiveIndex(nextIdx)
+                              previewChord(chordMatches[nextIdx])
                             } else if (e.key === 'ArrowUp') {
                               e.preventDefault()
-                              setChordActiveIndex(i => (i - 1 + chordMatches.length) % chordMatches.length)
+                              const nextIdx = (chordActiveIndex - 1 + chordMatches.length) % chordMatches.length
+                              setChordActiveIndex(nextIdx)
+                              previewChord(chordMatches[nextIdx])
                             } else if (e.key === 'Enter') {
                               e.preventDefault()
                               const picked = chordMatches[chordActiveIndex] ?? chordMatches[0]
                               setActiveChord(picked)
                               setChordSearch(picked.name)
                               setChordDropdownOpen(false)
+                              previewChord(picked)
                               insertChordOntoCarrier(picked)
                             } else if (e.key === 'Escape') {
                               setChordDropdownOpen(false)
@@ -1567,7 +1584,10 @@ export function Studio() {
                           type="button"
                           className="pr-tool pr-tool-snap"
                           disabled={!!busy}
-                          onClick={() => insertChordOntoCarrier(chosenChord)}
+                          onClick={() => {
+                            previewChord(chosenChord)
+                            insertChordOntoCarrier(chosenChord)
+                          }}
                         >
                           <Plus size={14} aria-hidden="true" />
                           <span>Insert {chosenChord.name}</span>
@@ -1605,9 +1625,13 @@ export function Studio() {
                                     setActiveChord(chord)
                                     setChordSearch(chord.name)
                                     setChordDropdownOpen(false)
+                                    previewChord(chord)
                                     insertChordOntoCarrier(chord)
                                   }}
-                                  onMouseEnter={() => setChordActiveIndex(idx)}
+                                  onMouseEnter={() => {
+                                    setChordActiveIndex(idx)
+                                    previewChord(chord)
+                                  }}
                                   style={{
                                     width: '100%',
                                     display: 'flex',
