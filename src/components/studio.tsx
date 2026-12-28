@@ -55,6 +55,7 @@ type Notice = { type: 'success' | 'error' | 'info'; message: string }
 const EMPTY_SECONDS = 16
 const MAX_EMPTY_SECONDS = 60
 const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
+const MIN_CARRIER_SECONDS = 0.05
 
 const DEFAULT_ACTIVE_CHORD: ResolvedChord = {
   id: 'Cmaj7',
@@ -312,6 +313,11 @@ export function Studio() {
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const selectedCarrierSet = useMemo(() => new Set(selectedCarrierIds), [selectedCarrierIds])
   const selectedNotes = useMemo(() => notes.filter(note => selectedSet.has(note.id)), [notes, selectedSet])
+  const selectedCarrierNotes = useMemo(
+    () => carrierNotes.filter(note => selectedCarrierSet.has(note.id)),
+    [carrierNotes, selectedCarrierSet],
+  )
+  const primaryCarrier = selectedCarrierNotes[0]
   const primarySelected = selectedNotes[0]
   const activeDelta = dragDisplay?.delta ?? 0
   const shownPitch = primarySelected ? clamp(primarySelected.pitch + activeDelta, MIN_PITCH, MAX_PITCH) : undefined
@@ -398,6 +404,18 @@ export function Studio() {
     try {
       await nextFrame()
       return getMix()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function runCarrierBusyUpdate(label: string, action: () => void) {
+    if (busy) return
+    setBusy(label)
+    try {
+      await nextFrame()
+      action()
+      await nextFrame()
     } finally {
       setBusy('')
     }
@@ -710,9 +728,11 @@ export function Studio() {
     if (mode === 'vocoder') {
       if (!selectedCarrierSet.size) return
       const count = selectedCarrierSet.size
-      commitCarrier(carrierNotes.filter(n => !selectedCarrierSet.has(n.id)))
-      setSelectedCarrierIds([])
-      setNotice({ type: 'info', message: `Deleted ${count} carrier note${count === 1 ? '' : 's'}.` })
+      void runCarrierBusyUpdate('Updating vocoder audio — please wait…', () => {
+        commitCarrier(carrierNotes.filter(n => !selectedCarrierSet.has(n.id)))
+        setSelectedCarrierIds([])
+        setNotice({ type: 'info', message: `Deleted ${count} carrier note${count === 1 ? '' : 's'}.` })
+      })
       return
     }
     if (!selectedSet.size) return
@@ -723,17 +743,42 @@ export function Studio() {
     setNotice({ type: 'info', message: `Deleted ${count} note${count === 1 ? '' : 's'}.` })
   }
 
+  function shiftCarrierSelection(deltaPitch: number, deltaTime: number, extendDelta: number) {
+    if (!selectedCarrierSet.size) return
+    const nextNotes = carrierNotes.map(n => {
+      if (!selectedCarrierSet.has(n.id)) return n
+      const nextStart = Math.max(0, Number((n.start + deltaTime).toFixed(3)))
+      const currentDur = Math.max(MIN_CARRIER_SECONDS, n.end - n.start)
+      const nextDur = Math.max(MIN_CARRIER_SECONDS, Number((currentDur + extendDelta).toFixed(3)))
+      const nextEnd = Math.max(nextStart + MIN_CARRIER_SECONDS, Number((nextStart + nextDur).toFixed(3)))
+      const nextPitch = clamp(n.pitch + deltaPitch, MIN_PITCH, MAX_PITCH)
+      return {
+        ...n,
+        start: nextStart,
+        end: nextEnd,
+        pitch: nextPitch,
+      }
+    })
+    commitCarrier(nextNotes, 'carrier-adjust')
+    if (deltaPitch !== 0 && previewEnabled) {
+      const updatedPrimary = nextNotes.find(n => n.id === primaryCarrier?.id)
+      if (updatedPrimary) auditionCarrierPitch(updatedPrimary.pitch)
+    }
+  }
+
   function insertChordOntoCarrier(chordInput: CarrierChordInput | ResolvedChord) {
     if (busy) return
     const chord = toCarrierChord(chordInput as ResolvedChord)
     const startAt = snapSeconds(audio.currentTime(), gridStep, freeMove, Math.max(0, duration - 0.1))
     const blockLen = Math.min(Math.max(0.25, gridStep * 4), Math.max(0.25, duration - startAt))
     const added = buildCarrierChordNotes(chord, startAt, blockLen, 60)
-    commitCarrier([...carrierNotes, ...added])
-    setSelectedCarrierIds(added.map(n => n.id))
-    setNotice({
-      type: 'success',
-      message: `Inserted ${chord.name} (${formatChordNoteNames(chord)}) onto the vocoder roll at ${startAt.toFixed(2)}s.`,
+    void runCarrierBusyUpdate(`Adding ${chord.name} to vocoder — please wait…`, () => {
+      commitCarrier([...carrierNotes, ...added])
+      setSelectedCarrierIds(added.map(n => n.id))
+      setNotice({
+        type: 'success',
+        message: `Inserted ${chord.name} (${formatChordNoteNames(chord)}) onto the vocoder roll at ${startAt.toFixed(2)}s.`,
+      })
     })
   }
 
@@ -1735,8 +1780,10 @@ export function Studio() {
                       onDeleteSelected={ids => {
                         if (busy || !ids.length) return
                         const idSet = new Set(ids)
-                        commitCarrier(carrierNotes.filter(n => !idSet.has(n.id)))
-                        setSelectedCarrierIds([])
+                        void runCarrierBusyUpdate('Updating vocoder audio — please wait…', () => {
+                          commitCarrier(carrierNotes.filter(n => !idSet.has(n.id)))
+                          setSelectedCarrierIds([])
+                        })
                       }}
                       onSeek={pos => void seek(pos)}
                       onAuditionPitch={auditionCarrierPitch}
@@ -1779,6 +1826,78 @@ export function Studio() {
                       <p style={{ margin: 0, fontSize: 12.5, color: 'var(--pr-muted)', lineHeight: 1.5 }}>
                         Use <strong>Select</strong> to pick or drag notes, <strong>Draw Note</strong> to place notes, or <strong>Move Playhead</strong> to park the playhead anywhere, then insert chords or press Play.
                       </p>
+
+                      {selectedCarrierNotes.length > 0 && (
+                        <div style={{ padding: 10, borderRadius: 10, background: '#f8f6fc', border: '1px solid #ece6f6', display: 'grid', gap: 8 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--pr-ink)' }}>
+                              Selected ({selectedCarrierNotes.length})
+                            </span>
+                            {primaryCarrier && (
+                              <span style={{ fontSize: 11, fontFamily: 'var(--pr-mono)', color: 'var(--pr-purple)' }}>
+                                {noteName(primaryCarrier.pitch)} · {(primaryCarrier.end - primaryCarrier.start).toFixed(2)}s
+                              </span>
+                            )}
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="pr-button"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(0, -gridStep, 0)}
+                            >
+                              ← Earlier
+                            </button>
+                            <button
+                              type="button"
+                              className="pr-button"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(0, gridStep, 0)}
+                            >
+                              Later →
+                            </button>
+                            <button
+                              type="button"
+                              className="pr-button"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(0, 0, -gridStep)}
+                            >
+                              Shorten
+                            </button>
+                            <button
+                              type="button"
+                              className="pr-button pr-tool-snap"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(0, 0, gridStep)}
+                            >
+                              Extend +
+                            </button>
+                            <button
+                              type="button"
+                              className="pr-button"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(-1, 0, 0)}
+                            >
+                              -1 Pitch
+                            </button>
+                            <button
+                              type="button"
+                              className="pr-button"
+                              disabled={!!busy}
+                              style={{ height: 28, justifyContent: 'center', fontSize: 11.5 }}
+                              onClick={() => shiftCarrierSelection(1, 0, 0)}
+                            >
+                              +1 Pitch
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div style={{ display: 'grid', gap: 6 }}>
                         <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--pr-ink)' }}>Quick Chord Blocks</span>
@@ -2277,4 +2396,3 @@ function Guide() {
     </Dialog>
   )
 }
-```[cite: 2]
