@@ -26,6 +26,7 @@ import {
 } from '@/components/studio-extras'
 import { saveRecentProject, type SavedBrowserProject } from '@/lib/pitchroom/storage'
 import { ChordHarmonizer } from '@/components/chord-harmonizer'
+import { AutoHarmonizerModal } from '@/components/auto-harmonizer-modal'
 import licenseUrl from '../../LICENSE?url&no-inline'
 import './studio.css'
 
@@ -114,6 +115,7 @@ export function Studio() {
   const [busy, setBusy] = useState('')
   const [dropActive, setDropActive] = useState(false)
   const [recorderOpen, setRecorderOpen] = useState(false)
+  const [autoHarmonizerOpen, setAutoHarmonizerOpen] = useState(false)
   const [contactOpen, setContactOpen] = useState(false)
   const [contactName, setContactName] = useState('')
   const [contactEmail, setContactEmail] = useState('')
@@ -667,7 +669,7 @@ export function Studio() {
   }
 
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!started || recorderOpen || event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
+    if (!started || recorderOpen || autoHarmonizerOpen || event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
     if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       event.preventDefault()
@@ -964,6 +966,17 @@ export function Studio() {
                     >
                       <Crosshair size={15} aria-hidden="true" /><span>Set to</span>
                     </button>
+                    <button
+                      type="button" className="pr-tool pr-tool-snap" disabled={!!busy || !notes.some(n => !n.harmony)}
+                      title="Generate stacked harmonies for the whole track based on key, BPM, and vibe"
+                      onClick={() => {
+                        audio.pause()
+                        audio.stopPreview()
+                        setAutoHarmonizerOpen(true)
+                      }}
+                    >
+                      <Sparkles size={15} aria-hidden="true" /><span>Auto-Harmonize</span>
+                    </button>
                   </div>
 
                   <span className="pr-divider" aria-hidden="true" />
@@ -1241,6 +1254,24 @@ export function Studio() {
           open={recorderOpen}
           onClose={() => setRecorderOpen(false)}
           onRecorded={file => { void acceptRecordedFile(file) }}
+        />
+
+        <AutoHarmonizerModal
+          open={autoHarmonizerOpen}
+          notes={notes}
+          defaultRoot={scaleRoot}
+          defaultMode={scaleMode}
+          bpm={rhythm.bpm}
+          onClose={() => setAutoHarmonizerOpen(false)}
+          onApply={(harmonyNotes, summary) => {
+            if (!harmonyNotes.length) {
+              setNotice({ type: 'info', message: 'No harmony notes were generated.' })
+              return
+            }
+            commit([...notes, ...harmonyNotes])
+            setSelectedIds(harmonyNotes.map(n => n.id))
+            setNotice({ type: 'success', message: summary })
+          }}
         />
 
         {contactOpen && (
