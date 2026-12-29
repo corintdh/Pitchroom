@@ -12,6 +12,7 @@ import {
   describeChordSummary,
   generateAutoHarmonies,
   type AutoHarmonizeDensity,
+  type AutoHarmonizeDirection,
   type AutoHarmonizeRhythm,
   type AutoHarmonizeVibe,
 } from '@/lib/pitchroom/auto-harmonizer'
@@ -27,6 +28,12 @@ const DENSITY_OPTIONS: { id: AutoHarmonizeDensity; label: string; hint: string }
   { id: 'subtle', label: 'Subtle', hint: '2 voices' },
   { id: 'full', label: 'Full', hint: '3 voices' },
   { id: 'huge', label: 'Huge Stack', hint: '5 voices' },
+]
+
+const DIRECTION_OPTIONS: { id: AutoHarmonizeDirection; label: string; hint: string }[] = [
+  { id: 'above', label: 'Above lead', hint: 'Higher voices' },
+  { id: 'below', label: 'Below lead', hint: 'Low harmonies' },
+  { id: 'both', label: 'Low + High', hint: 'Under & over' },
 ]
 
 const RHYTHM_OPTIONS: { id: AutoHarmonizeRhythm; label: string; hint: string }[] = [
@@ -53,6 +60,7 @@ export function AutoHarmonizerModal({
 }) {
   const [vibe, setVibe] = useState<AutoHarmonizeVibe>('pop-clean')
   const [density, setDensity] = useState<AutoHarmonizeDensity>('full')
+  const [direction, setDirection] = useState<AutoHarmonizeDirection>('above')
   const [rhythm, setRhythm] = useState<AutoHarmonizeRhythm>('follow-lead')
   const [root, setRoot] = useState<number>(defaultRoot)
   const [mode, setMode] = useState<ScaleMode>(
@@ -68,7 +76,7 @@ export function AutoHarmonizerModal({
 
   if (!open) return null
 
-  const options = { vibe, density, rhythm, root, mode, bpm }
+  const options = { vibe, density, direction, rhythm, root, mode, bpm }
   const summary = describeChordSummary(notes, options)
 
   function handleGenerate() {
@@ -203,7 +211,33 @@ export function AutoHarmonizerModal({
         </div>
 
         <div style={{ display: 'grid', gap: 6 }}>
-          <span style={{ fontSize: 12, fontWeight: 700 }}>2. How thick should the stack feel?</span>
+          <span style={{ fontSize: 12, fontWeight: 700 }}>2. Where should the harmonies sit?</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            {DIRECTION_OPTIONS.map(item => {
+              const active = direction === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setDirection(item.id)}
+                  style={{
+                    padding: '8px',
+                    borderRadius: 9,
+                    cursor: 'pointer',
+                    border: active ? '1.5px solid #6841cf' : '1px solid #e2dbed',
+                    background: active ? '#f4efff' : '#fff',
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 700 }}>{item.label}</div>
+                  <div style={{ fontSize: 10.5, color: '#645c73' }}>{item.hint}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gap: 6 }}>
+          <span style={{ fontSize: 12, fontWeight: 700 }}>3. How thick should the stack feel?</span>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             {DENSITY_OPTIONS.map(item => {
               const active = density === item.id
@@ -229,7 +263,7 @@ export function AutoHarmonizerModal({
         </div>
 
         <div style={{ display: 'grid', gap: 6 }}>
-          <span style={{ fontSize: 12, fontWeight: 700 }}>3. How should they move with the vocal?</span>
+          <span style={{ fontSize: 12, fontWeight: 700 }}>4. How should they move with the vocal?</span>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             {RHYTHM_OPTIONS.map(item => {
               const active = rhythm === item.id
