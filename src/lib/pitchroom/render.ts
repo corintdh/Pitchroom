@@ -8,7 +8,7 @@ function pitchAtSample(note: VocalNote, sampleRate: number) {
     const left = note.contour[point]
     const right = note.contour[point + 1]
     let pitch = left?.pitch ?? note.originalPitch
-    if (left && right) {
+    if (left && right && right.time > left.time) {
       const progress = clamp((time - left.time) / (right.time - left.time), 0, 1)
       pitch += (right.pitch - left.pitch) * progress
     }
@@ -64,6 +64,9 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
   const baseTargetPitch = note.pitch
   const slideSeconds = (note.slideMs ?? 0) / 1000
   const startPitch = prevPitch ?? baseTargetPitch
+  const anchorOriginalPitch = note.contour.length
+    ? note.contour.reduce((acc, p) => acc + p.pitch, 0) / note.contour.length
+    : note.originalPitch
 
   let nearest = 0
   let target = firstMark - firstPeriod
@@ -94,12 +97,15 @@ function shiftRegion(track: AudioTrack, note: VocalNote, start: number, end: num
     }
 
     const instantOriginal = readPitch(target)
-    const naturalPitch = instantOriginal + (currentTarget - note.originalPitch)
-    const correctedPitch = naturalPitch + (currentTarget - naturalPitch) * correction
+    const naturalPitch = instantOriginal + (currentTarget - anchorOriginalPitch)
+    const correctedPitch = correction >= 0.999
+      ? currentTarget
+      : naturalPitch + (currentTarget - naturalPitch) * correction
     const shift = correctedPitch - instantOriginal
 
     const vibrato = (note.vibrato / 100) * Math.sin(2 * Math.PI * 5.2 * elapsed)
-    target += period / 2 ** ((shift + vibrato) / 12)
+    const stepRatio = Math.max(0.25, 2 ** ((shift + vibrato) / 12))
+    target += period / stepRatio
   }
 
   return output.map((channel, index) => {
