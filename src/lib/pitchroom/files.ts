@@ -7,6 +7,8 @@ const signature = 'PITCHROOM/1\n'
 const headerSize = signature.length + 4
 export const MAX_AUDIO_BYTES = 500 * 1024 * 1024
 const UNLIMITED_SECONDS = 86_400
+const MIN_CLEAN_NOTE_SECONDS = 0.085
+const OVERLAP_TIME_TOLERANCE = 0.045
 
 type Project = { name: string; track: AudioTrack; notes: VocalNote[] }
 
@@ -52,6 +54,61 @@ function validNotes(notes: unknown, duration: number): notes is VocalNote[] {
       return true
     })
   })
+}
+
+function intervalsOverlap(a: VocalNote, b: VocalNote): boolean {
+  const overlapStart = Math.max(a.start, b.start)
+  const overlapEnd = Math.min(a.end, b.end)
+  if (overlapEnd - overlapStart > OVERLAP_TIME_TOLERANCE) return true
+  const minDur = Math.min(a.end - a.start, b.end - b.start)
+  return minDur > 0 && (overlapEnd - overlapStart) / minDur >= 0.45
+}
+
+function sanitizeDetectedNotes(rawNotes: VocalNote[]): VocalNote[] {
+  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return []
+
+  // 1. Filter out tiny transient/consonant blips and normalize pitch bounds
+  const viable = rawNotes
+    .filter(n => n && typeof n.start === 'number' && typeof n.end === 'number' && (n.end - n.start) >= MIN_CLEAN_NOTE_SECONDS)
+    .map(n => ({
+      ...n,
+      pitch: clamp(Math.round(n.pitch), MIN_PITCH, MAX_PITCH),
+      harmony: false,
+    }))
+    .sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start))
+
+  if (!viable.length) return []
+
+  // 2. Collapse overlapping octave/harmonic duplicates so a single vocal phrase
+  //    doesn't spawn simultaneous stacked/dissonant notes at the same timestamp.
+  const cleaned: VocalNote[] = []
+  for (const candidate of viable) {
+    const conflictIdx = cleaned.findIndex(existing =>
+      intervalsOverlap(existing, candidate) && Math.abs(existing.pitch - candidate.pitch) >= 5,
+    )
+
+    if (conflictIdx === -1) {
+      cleaned.push(candidate)
+      continue
+    }
+
+    const existing = cleaned[conflictIdx]
+    const existingDur = existing.end - existing.start
+    const candidateDur = candidate.end - candidate.start
+    const existingGain = existing.gain ?? 0
+    const candidateGain = candidate.gain ?? 0
+
+    // Prefer the longer / louder note (typically the true fundamental rather than an octave jump)
+    const candidateIsStronger =
+      candidateDur > existingDur * 1.25 ||
+      (Math.abs(candidateDur - existingDur) <= 0.06 && candidateGain > existingGain + 1.5)
+
+    if (candidateIsStronger) {
+      cleaned[conflictIdx] = candidate
+    }
+  }
+
+  return cleaned.sort((a, b) => a.start - b.start || a.pitch - b.pitch)
 }
 
 export async function decodeProject(file: File): Promise<Project> {
@@ -114,7 +171,7 @@ export function detectTrack(track: AudioTrack): Promise<VocalNote[]> {
     const worker = new Worker(new URL('./detect.worker.ts', import.meta.url), { type: 'module' })
     worker.onmessage = (event: MessageEvent<VocalNote[]>) => {
       worker.terminate()
-      resolve(event.data)
+      resolve(sanitizeDetectedNotes(event.data))
     }
     worker.onerror = () => {
       worker.terminate()
