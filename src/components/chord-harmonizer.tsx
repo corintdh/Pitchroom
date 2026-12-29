@@ -12,6 +12,7 @@ import {
 } from '@/lib/pitchroom/chord-library'
 
 export type { ResolvedChord }
+export type ChordHarmonyDirection = 'above' | 'below' | 'both'
 
 function resolveRootPitch(anchorPitch: number, rootIndex: number): number {
   const baseOctave = Math.floor(anchorPitch / 12)
@@ -21,7 +22,11 @@ function resolveRootPitch(anchorPitch: number, rootIndex: number): number {
   return rootPitch
 }
 
-function resolveVoicingPitches(anchorPitch: number, chord: ResolvedChord): number[] {
+function resolveVoicingPitches(
+  anchorPitch: number,
+  chord: ResolvedChord,
+  direction: ChordHarmonyDirection = 'above',
+): number[] {
   const rootPitch = resolveRootPitch(anchorPitch, chord.rootIndex)
   const pitches: number[] = []
 
@@ -32,17 +37,31 @@ function resolveVoicingPitches(anchorPitch: number, chord: ResolvedChord): numbe
   }
 
   for (const semi of chord.intervals) {
-    const target = clamp(rootPitch + semi, MIN_PITCH, MAX_PITCH)
-    if (!pitches.includes(target)) pitches.push(target)
+    if (direction === 'above' || direction === 'both') {
+      const aboveTarget = clamp(rootPitch + semi, MIN_PITCH, MAX_PITCH)
+      if (!pitches.includes(aboveTarget)) pitches.push(aboveTarget)
+    }
+
+    if (direction === 'below' || direction === 'both') {
+      const belowTarget =
+        semi === 0
+          ? clamp(rootPitch - 12, MIN_PITCH, MAX_PITCH)
+          : clamp(rootPitch - semi, MIN_PITCH, MAX_PITCH)
+      if (!pitches.includes(belowTarget)) pitches.push(belowTarget)
+    }
   }
 
   return pitches
 }
 
-export function buildChordNotes(selectedNotes: VocalNote[], chord: ResolvedChord): VocalNote[] {
+export function buildChordNotes(
+  selectedNotes: VocalNote[],
+  chord: ResolvedChord,
+  direction: ChordHarmonyDirection = 'above',
+): VocalNote[] {
   const created: VocalNote[] = []
   for (const base of selectedNotes) {
-    const voicing = resolveVoicingPitches(base.pitch, chord)
+    const voicing = resolveVoicingPitches(base.pitch, chord, direction)
     for (const targetPitch of voicing) {
       if (targetPitch === base.pitch) continue
       created.push({
@@ -71,6 +90,7 @@ export function ChordHarmonizer({
   const [query, setQuery] = useState('')
   const [pickedChord, setPickedChord] = useState<ResolvedChord | null>(null)
   const [savedChords, setSavedChords] = useState<ResolvedChord[]>([])
+  const [direction, setDirection] = useState<ChordHarmonyDirection>('above')
 
   useEffect(() => {
     try {
@@ -99,7 +119,7 @@ export function ChordHarmonizer({
     const seen = new Set<number>()
     const result: number[] = []
     for (const base of selectedNotes) {
-      for (const pitch of resolveVoicingPitches(base.pitch, activeChord)) {
+      for (const pitch of resolveVoicingPitches(base.pitch, activeChord, direction)) {
         if (!seen.has(pitch)) {
           seen.add(pitch)
           result.push(pitch)
@@ -107,7 +127,7 @@ export function ChordHarmonizer({
       }
     }
     return result
-  }, [activeChord, selectedNotes])
+  }, [activeChord, selectedNotes, direction])
 
   function persistSaved(next: ResolvedChord[]) {
     setSavedChords(next)
@@ -128,7 +148,7 @@ export function ChordHarmonizer({
 
   function apply(chord: ResolvedChord) {
     if (disabled || !selectedNotes.length) return
-    onApplyChord(chord, buildChordNotes(selectedNotes, chord))
+    onApplyChord(chord, buildChordNotes(selectedNotes, chord, direction))
   }
 
   const placeholderRoot =
@@ -145,6 +165,43 @@ export function ChordHarmonizer({
           {selectedNotes.length ? `${selectedNotes.length} selected` : 'Select a note'}
         </output>
       </div>
+
+      {selectedNotes.length > 0 && (
+        <div
+          role="group"
+          aria-label="Chord harmony direction"
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}
+        >
+          {(
+            [
+              ['above', 'Above'],
+              ['below', 'Low'],
+              ['both', 'Low + High'],
+            ] as const
+          ).map(([id, label]) => {
+            const active = direction === id
+            return (
+              <button
+                key={id}
+                type="button"
+                className="pr-button"
+                disabled={disabled}
+                onClick={() => setDirection(id)}
+                style={{
+                  height: 28,
+                  padding: '0 6px',
+                  fontSize: 11.5,
+                  justifyContent: 'center',
+                  background: active ? 'var(--pr-lavender)' : undefined,
+                  color: active ? 'var(--pr-purple-dark)' : undefined,
+                }}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 6 }}>
         <input
