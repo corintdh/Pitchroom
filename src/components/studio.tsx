@@ -986,9 +986,7 @@ export function Studio() {
                       className="pr-select" aria-label="Musical key root" disabled={!!busy}
                       value={scaleRoot}
                       onChange={event => {
-                        const nextRoot = Number(event.currentTarget.value)
-                        setScaleRoot(nextRoot)
-                        if (scaleMode !== 'chromatic') applyScaleSnap(nextRoot, scaleMode)
+                        setScaleRoot(Number(event.currentTarget.value))
                       }}
                     >
                       {ROOT_NAMES.map((name, index) => (
@@ -999,9 +997,7 @@ export function Studio() {
                       className="pr-select" aria-label="Tonality scale" disabled={!!busy}
                       value={scaleMode}
                       onChange={event => {
-                        const nextMode = event.currentTarget.value as ScaleMode
-                        setScaleMode(nextMode)
-                        if (nextMode !== 'chromatic') applyScaleSnap(scaleRoot, nextMode)
+                        setScaleMode(event.currentTarget.value as ScaleMode)
                       }}
                     >
                       {(Object.keys(SCALE_LABELS) as ScaleMode[]).map(mode => (
@@ -2080,7 +2076,7 @@ function Guide() {
         <ol>
           <li><Mic size={17} aria-hidden="true" /><div><strong>Record or import a vocal</strong><p>Sing a single melody into your mic or import an audio file up to 5 minutes long for clear note detection.</p></div></li>
           <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Select and edit notes</strong><p>Click a note, press and drag across empty space to box-select multiple notes, or click Select all.</p></div></li>
-          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note &amp; Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key &amp; Tonality to snap automatically.</p></div></li>
+          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note &amp; Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key &amp; Tonality and click Snap.</p></div></li>
         </ol>
         <DialogClose asChild><button type="button" className="pr-button pr-primary">Got it</button></DialogClose>
       </DialogContent>
