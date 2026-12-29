@@ -28,7 +28,7 @@ function peakNear(samples: Float32Array, predicted: number, radius: number, pola
   for (let i = lo; i <= hi; i += 1) {
     const distNorm = (i - center) / Math.max(1, radius)
     const amp = polarity !== 0 ? samples[i] * polarity : Math.abs(samples[i])
-    const score = amp * (1 - 0.3 * distNorm * distNorm)
+    const score = amp * (1 - 0.25 * distNorm * distNorm)
     if (score > bestScore) {
       bestScore = score
       bestIdx = i
@@ -53,20 +53,25 @@ function shiftRegion(
 
   if (length === 0 || ref.length === 0) return output
 
-  const firstFreq = pitchFrequency(readOriginalPitch(start))
-  const firstPeriod = clamp(sampleRate / Math.max(50, firstFreq), 8, sampleRate * 0.04)
-  const firstMark = peakNear(ref, start, Math.round(firstPeriod * 0.5))
+  const baseFreq = pitchFrequency(note.originalPitch || readOriginalPitch(start))
+  const basePeriod = clamp(sampleRate / Math.max(55, baseFreq), 10, sampleRate * 0.035)
+  const firstMark = peakNear(ref, start, Math.round(basePeriod * 0.5))
   const polarity = ref[firstMark] >= 0 ? 1 : -1
 
-  const marks: number[] = [firstMark - Math.round(firstPeriod), firstMark]
+  // Build pitch marks spaced along the source waveform
+  const marks: number[] = []
+  for (let back = 2; back >= 1; back -= 1) {
+    marks.push(firstMark - Math.round(basePeriod * back))
+  }
+  marks.push(firstMark)
+
   let cursorMark = firstMark
   const maxMarkPos = Math.min(ref.length - 1, end + Math.round(sampleRate * 0.04))
-
   while (cursorMark <= maxMarkPos) {
     const pHz = pitchFrequency(readOriginalPitch(cursorMark))
-    const srcPeriod = clamp(sampleRate / Math.max(50, pHz), 8, sampleRate * 0.04)
+    const srcPeriod = clamp(sampleRate / Math.max(55, pHz), 10, sampleRate * 0.035)
     const nextPred = cursorMark + srcPeriod
-    const searchRadius = Math.max(1, Math.round(srcPeriod * 0.2))
+    const searchRadius = Math.max(1, Math.round(srcPeriod * 0.16))
     cursorMark =
       nextPred + searchRadius < ref.length
         ? peakNear(ref, nextPred, searchRadius, polarity)
@@ -79,24 +84,28 @@ function shiftRegion(
   const slideSeconds = (note.slideMs ?? 0) / 1000
   const slideFromPitch = prevPitch ?? targetBlockPitch
 
-  const contourAvgPitch = note.contour.length
+  const contourMedianOrAvg = note.contour.length
     ? note.contour.reduce((sum, pt) => sum + pt.pitch, 0) / note.contour.length
     : note.originalPitch
 
-  let markIdx = 0
-  let targetPos = firstMark - firstPeriod
-  const maxTargetPos = end + Math.round(sampleRate * 0.03)
+  // Use a fixed, clean grain spacing based on target pitch so overlap stays uniform (no chorus comb)
+  const grainHop = Math.max(6, Math.round(basePeriod * 0.5))
+  const grainRadius = Math.max(8, Math.round(basePeriod * 1.05))
+
+  let markCursor = 0
+  let targetPos = firstMark - basePeriod * 2
+  const maxTargetPos = end + Math.round(sampleRate * 0.025)
 
   while (targetPos < maxTargetPos) {
     while (
-      markIdx + 1 < marks.length &&
-      Math.abs(marks[markIdx + 1] - targetPos) <= Math.abs(marks[markIdx] - targetPos)
+      markCursor + 1 < marks.length &&
+      Math.abs(marks[markCursor + 1] - targetPos) < Math.abs(marks[markCursor] - targetPos)
     ) {
-      markIdx += 1
+      markCursor += 1
     }
 
-    const srcPitch = readOriginalPitch(clamp(targetPos, 0, ref.length - 1))
-    const srcPeriod = clamp(sampleRate / Math.max(50, srcPitch), 8, sampleRate * 0.04)
+    const clampedPos = clamp(targetPos, 0, ref.length - 1)
+    const srcPitch = readOriginalPitch(clampedPos)
 
     const elapsed = Math.max(0, targetPos / sampleRate - note.start)
     let activeTargetPitch = targetBlockPitch
@@ -106,27 +115,25 @@ function shiftRegion(
       activeTargetPitch = slideFromPitch + (targetBlockPitch - slideFromPitch) * smooth
     }
 
-    // At 100% tune amount, lock directly to the note block's exact pitch (no extra semitone drift)
-    const unshiftedFollow = srcPitch + (activeTargetPitch - contourAvgPitch)
+    const unshiftedFollow = srcPitch + (activeTargetPitch - contourMedianOrAvg)
     const finalPitch =
       correction >= 0.999
         ? activeTargetPitch
         : unshiftedFollow + (activeTargetPitch - unshiftedFollow) * correction
 
-    const vibratoSemis = (note.vibrato / 100) * 0.35 * Math.sin(2 * Math.PI * 5.4 * elapsed)
-    const semitoneShift = finalPitch + vibratoSemis - srcPitch
-    const pitchRatio = clamp(2 ** (semitoneShift / 12), 0.25, 4)
+    const vibratoSemis = (note.vibrato / 100) * 0.3 * Math.sin(2 * Math.PI * 5.2 * elapsed)
+    const semitoneShift = clamp(finalPitch + vibratoSemis - srcPitch, -18, 18)
+    const pitchRatio = clamp(2 ** (semitoneShift / 12), 0.35, 3)
 
-    const targetPeriod = clamp(srcPeriod / pitchRatio, 8, sampleRate * 0.04)
     const centerT = Math.round(targetPos)
-    const centerS = marks[markIdx]
-    const grainRadius = Math.max(2, Math.ceil(targetPeriod * 1.25))
+    const centerS = marks[markCursor]
 
     const loOffset = Math.max(-grainRadius, start - centerT, -centerS)
     const hiOffset = Math.min(grainRadius, end - centerT - 1, ref.length - 1 - centerS)
 
     for (let offset = loOffset; offset <= hiOffset; offset += 1) {
-      const win = 0.5 + 0.5 * Math.cos((Math.PI * offset) / grainRadius)
+      const norm = offset / grainRadius
+      const win = 0.5 * (1 + Math.cos(Math.PI * norm))
       const outIdx = centerT + offset - start
       if (outIdx >= 0 && outIdx < length) {
         weights[outIdx] += win
@@ -136,12 +143,13 @@ function shiftRegion(
       }
     }
 
-    targetPos += targetPeriod
+    // Advance output grain position according to pitch shift without oscillating window size
+    targetPos += grainHop / pitchRatio
   }
 
   return output.map((ch, chIdx) => {
     for (let i = 0; i < length; i += 1) {
-      ch[i] = weights[i] > 1e-4 ? ch[i] / weights[i] : channels[chIdx][start + i]
+      ch[i] = weights[i] > 1e-3 ? ch[i] / weights[i] : channels[chIdx][start + i]
     }
     return ch
   })
@@ -220,7 +228,7 @@ export function renderMix(track: AudioTrack, notes: VocalNote[]): AudioTrack {
         if (note.harmony) {
           output[ch][samplePos] += wet * edgeFade
         } else {
-          // Crossfade cleanly to the tuned signal instead of subtracting raw phase
+          // Replace the dry region cleanly with a tiny boundary crossfade so there is no double-signal
           const dry = channels[ch][samplePos]
           output[ch][samplePos] = dry * (1 - edgeFade) + wet * edgeFade
         }
