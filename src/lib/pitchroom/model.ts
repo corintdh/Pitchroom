@@ -113,7 +113,7 @@ function pearsonCorrelation(xs: number[], ys: number[]): number {
 }
 
 export function detectKey(notes: VocalNote[]): { root: number; mode: 'major' | 'minor'; label: string } | null {
-  const lead = notes.filter(n => !n.harmony && n.end - n.start >= 0.05).sort((a, b) => a.start - b.start)
+  const lead = notes.filter(n => !n.harmony && n.end - n.start >= 0.06).sort((a, b) => a.start - b.start)
   if (!lead.length) return null
 
   const weights = Array.from({ length: 12 }, () => 0)
@@ -122,9 +122,11 @@ export function detectKey(notes: VocalNote[]): { root: number; mode: 'major' | '
   for (let i = 0; i < lead.length; i += 1) {
     const note = lead[i]
     const pc = (((note.pitch % 12) + 12) % 12)
-    const dur = Math.max(0.05, note.end - note.start)
-    const edgeBonus = i === 0 || i === lead.length - 1 ? 1.2 : 1.0
-    const w = (dur ** 1.35) * edgeBonus
+    const dur = Math.max(0.06, note.end - note.start)
+    const isFirst = i === 0
+    const isLast = i === lead.length - 1
+    const edgeBonus = isLast ? 1.45 : isFirst ? 1.25 : 1.0
+    const w = (dur ** 1.5) * edgeBonus
     weights[pc] += w
     totalWeight += w
   }
@@ -146,17 +148,21 @@ export function detectKey(notes: VocalNote[]): { root: number; mode: 'major' | '
     for (const { mode, intervals, profile } of candidateModes) {
       const scaleSet = new Set(intervals)
       let inScaleWeight = 0
+      let outScaleWeight = 0
       for (let step = 0; step < 12; step += 1) {
         if (scaleSet.has(step)) inScaleWeight += rotated[step]
+        else outScaleWeight += rotated[step]
       }
-      const inScaleRatio = inScaleWeight / totalWeight
+
       const corr = pearsonCorrelation(rotated, profile)
+      const inScaleRatio = inScaleWeight / totalWeight
+      const outScalePenalty = (outScaleWeight / totalWeight) * 0.45
 
       const tonicRatio = rotated[0] / totalWeight
       const fifthRatio = rotated[7] / totalWeight
-      const harmonicAnchor = tonicRatio * 0.35 + fifthRatio * 0.15
+      const tonicBonus = tonicRatio * 0.65 + fifthRatio * 0.25 + (rotated[0] === 0 ? -0.35 : 0)
 
-      const combined = corr * 0.65 + inScaleRatio * 0.35 + harmonicAnchor
+      const combined = corr * 0.55 + inScaleRatio * 0.3 + tonicBonus - outScalePenalty
       if (combined > bestScore) {
         bestScore = combined
         bestRoot = root
