@@ -13,11 +13,13 @@ import type { ResolvedChord } from '@/components/chord-harmonizer'
 export type AutoHarmonizeVibe = 'pop-clean' | 'rb-dreamy' | 'anthemic-stack' | 'moody-cinematic'
 export type AutoHarmonizeDensity = 'subtle' | 'full' | 'huge'
 export type AutoHarmonizeRhythm = 'follow-lead' | 'bar-pad'
+export type AutoHarmonizeDirection = 'above' | 'below' | 'both'
 
 export type AutoHarmonizeOptions = {
   vibe: AutoHarmonizeVibe
   density: AutoHarmonizeDensity
   rhythm: AutoHarmonizeRhythm
+  direction?: AutoHarmonizeDirection
   root: number
   mode: ScaleMode
   bpm: number
@@ -108,14 +110,34 @@ function scoreChordForNotes(chord: ResolvedChord, slice: VocalNote[]): number {
   return score
 }
 
-function voicingOffsetsForDensity(density: AutoHarmonizeDensity, vibe: AutoHarmonizeVibe): number[] {
-  if (density === 'subtle') {
-    return vibe === 'moody-cinematic' ? [7, -5] : [4, 7]
+function voicingOffsetsForOptions(
+  density: AutoHarmonizeDensity,
+  vibe: AutoHarmonizeVibe,
+  direction: AutoHarmonizeDirection = 'above',
+): number[] {
+  const highOffsets =
+    density === 'subtle'
+      ? vibe === 'moody-cinematic'
+        ? [7]
+        : [4, 7]
+      : [4, 7, 12]
+
+  const lowOffsets =
+    density === 'subtle'
+      ? vibe === 'moody-cinematic'
+        ? [-5]
+        : [-4, -5]
+      : density === 'huge'
+        ? [-12, -7, -5, -4, -3]
+        : [-5, -4, -12]
+
+  if (direction === 'below') {
+    return lowOffsets
   }
-  if (density === 'huge') {
-    return [-12, -5, 4, 7, 12]
+  if (direction === 'both') {
+    return [...lowOffsets, ...highOffsets]
   }
-  return [4, 7, 12]
+  return density === 'huge' ? [-12, -5, ...highOffsets] : highOffsets
 }
 
 export function generateAutoHarmonies(
@@ -132,7 +154,8 @@ export function generateAutoHarmonies(
   const maxEnd = Math.max(...leadNotes.map(n => n.end))
   const barCount = Math.max(1, Math.ceil(maxEnd / secondsPerBar))
   const chords = buildDiatonicChords(options.root, options.mode, options.vibe)
-  const offsets = voicingOffsetsForDensity(options.density, options.vibe)
+  const direction = options.direction ?? 'above'
+  const offsets = voicingOffsetsForOptions(options.density, options.vibe, direction)
 
   const gainByDensity: Record<AutoHarmonizeDensity, number> = {
     subtle: -11,
@@ -158,10 +181,24 @@ export function generateAutoHarmonies(
       }
     }
 
+    const chordPitchClasses = bestChord.intervals.map(
+      iv => (((bestChord.rootIndex + iv) % 12) + 12) % 12,
+    )
+
     if (options.rhythm === 'bar-pad') {
       const anchorPitch = barNotes[0].pitch
       for (const offset of offsets) {
-        const target = clamp(anchorPitch + offset, MIN_PITCH, MAX_PITCH)
+        let target = clamp(anchorPitch + offset, MIN_PITCH, MAX_PITCH)
+        const targetPc = (((target % 12) + 12) % 12)
+        if (!chordPitchClasses.includes(targetPc)) {
+          const snappedUp = clamp(target + 1, MIN_PITCH, MAX_PITCH)
+          const snappedDown = clamp(target - 1, MIN_PITCH, MAX_PITCH)
+          if (chordPitchClasses.includes((((snappedUp % 12) + 12) % 12))) {
+            target = snappedUp
+          } else if (chordPitchClasses.includes((((snappedDown % 12) + 12) % 12))) {
+            target = snappedDown
+          }
+        }
         if (target === anchorPitch) continue
         created.push({
           ...barNotes[0],
@@ -177,9 +214,6 @@ export function generateAutoHarmonies(
       }
     } else {
       for (const base of barNotes) {
-        const chordPitchClasses = bestChord.intervals.map(
-          iv => (((bestChord.rootIndex + iv) % 12) + 12) % 12,
-        )
         for (const offset of offsets) {
           let target = clamp(base.pitch + offset, MIN_PITCH, MAX_PITCH)
           const targetPc = (((target % 12) + 12) % 12)
@@ -214,6 +248,12 @@ export function describeChordSummary(notes: VocalNote[], options: AutoHarmonizeO
   const { harmonyNotes, barCount } = generateAutoHarmonies(notes, options)
   const rootLabel = ROOT_NAMES[((options.root % 12) + 12) % 12]
   const modeLabel = SCALE_LABELS[options.mode] ?? 'Scale'
+  const directionLabel =
+    options.direction === 'below'
+      ? 'below lead'
+      : options.direction === 'both'
+        ? 'low & high'
+        : 'above lead'
   const samplePitches = harmonyNotes.slice(0, 4).map(n => noteName(n.pitch)).join(', ')
-  return `${harmonyNotes.length} harmony notes across ${barCount} bar(s) in ${rootLabel} ${modeLabel} @ ${Math.round(options.bpm)} BPM${samplePitches ? ` (${samplePitches}…)` : ''}.`
+  return `${harmonyNotes.length} harmony notes (${directionLabel}) across ${barCount} bar(s) in ${rootLabel} ${modeLabel} @ ${Math.round(options.bpm)} BPM${samplePitches ? ` (${samplePitches}…)` : ''}.`
 }
