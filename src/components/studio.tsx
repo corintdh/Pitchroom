@@ -41,6 +41,7 @@ type DragState = {
   lastAudition: number
 }
 type Notice = { type: 'success' | 'error' | 'info'; message: string }
+type SingleHarmonyDirection = 'above' | 'below'
 
 const EMPTY_SECONDS = 16
 const EMPTY_PEAKS = Array.from({ length: 120 }, () => 0)
@@ -61,7 +62,7 @@ async function waitForPaint(): Promise<void> {
 const tools = [
   { id: 'select', label: 'Select', icon: MousePointer2, title: 'Select or drag notes to change pitch' },
   { id: 'split', label: 'Split', icon: Scissors, title: 'Click where you want to split a note' },
-  { id: 'harmony', label: 'Harmony', icon: CopyPlus, title: 'Click a note to add a harmony above it' },
+  { id: 'harmony', label: 'Harmony', icon: CopyPlus, title: 'Click a note to add a harmony note' },
 ] as const
 
 const zoomLevels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
@@ -69,7 +70,7 @@ const zoomLevels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
 const toolTips: Record<StudioTool, string> = {
   select: 'Drag a note up or down to change its pitch, or press and drag across empty space to select multiple notes.',
   split: 'Click anywhere inside a note to cut it into two independently editable pieces.',
-  harmony: 'Click a note to add a quieter copy a major third above it. Drag the copy to choose a different pitch.',
+  harmony: 'Click a note to add a quieter harmony copy above or below it. Drag the copy to choose a different pitch.',
 }
 
 function clock(seconds: number) {
@@ -103,6 +104,7 @@ export function Studio() {
   const [session, setSession] = useState<Session>({ name: 'Untitled project', track: null, peaks: EMPTY_PEAKS, revision: 0 })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [tool, setTool] = useState<StudioTool>('select')
+  const [harmonyDirection, setHarmonyDirection] = useState<SingleHarmonyDirection>('above')
   const [setToMode, setSetToMode] = useState(false)
   const [armedPitch, setArmedPitch] = useState<number | null>(null)
   const [scaleRoot, setScaleRoot] = useState<number>(0)
@@ -441,9 +443,12 @@ export function Studio() {
     setSelectedIds([parts[1].id])
   }
 
-  function addHarmony(note: VocalNote) {
+  function addHarmony(note: VocalNote, direction: SingleHarmonyDirection = harmonyDirection) {
     if (busy) return
-    const pitch = note.pitch + 4 <= MAX_PITCH ? note.pitch + 4 : note.pitch - 4
+    const pitch =
+      direction === 'below'
+        ? (note.pitch - 4 >= MIN_PITCH ? note.pitch - 4 : clamp(note.pitch + 4, MIN_PITCH, MAX_PITCH))
+        : (note.pitch + 4 <= MAX_PITCH ? note.pitch + 4 : clamp(note.pitch - 4, MIN_PITCH, MAX_PITCH))
     const copy = { ...note, id: crypto.randomUUID(), pitch, harmony: true, gain: -9, tuneCents: 0, slideMs: 0 }
     commit([...notes, copy])
     setSelectedIds([copy.id])
@@ -1154,8 +1159,42 @@ export function Studio() {
 
                         <div className="pr-inspector-actions" style={{ display: 'grid', gap: 8, marginTop: 14 }}>
                           {!isMulti && (
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="pr-button"
+                                disabled={!!busy}
+                                onClick={() => setHarmonyDirection('above')}
+                                style={{
+                                  height: 30,
+                                  fontSize: 11.5,
+                                  justifyContent: 'center',
+                                  background: harmonyDirection === 'above' ? 'var(--pr-lavender)' : undefined,
+                                  color: harmonyDirection === 'above' ? 'var(--pr-purple-dark)' : undefined,
+                                }}
+                              >
+                                Above lead
+                              </button>
+                              <button
+                                type="button"
+                                className="pr-button"
+                                disabled={!!busy}
+                                onClick={() => setHarmonyDirection('below')}
+                                style={{
+                                  height: 30,
+                                  fontSize: 11.5,
+                                  justifyContent: 'center',
+                                  background: harmonyDirection === 'below' ? 'var(--pr-lavender)' : undefined,
+                                  color: harmonyDirection === 'below' ? 'var(--pr-purple-dark)' : undefined,
+                                }}
+                              >
+                                Low harmony
+                              </button>
+                            </div>
+                          )}
+                          {!isMulti && (
                             <button type="button" className="pr-harmony-button" disabled={!!busy} onClick={() => addHarmony(primarySelected)}>
-                              <CopyPlus size={17} />Add harmony
+                              <CopyPlus size={17} />{harmonyDirection === 'below' ? 'Add low harmony' : 'Add harmony'}
                             </button>
                           )}
                           {!isMulti && primarySelected.harmony && (
