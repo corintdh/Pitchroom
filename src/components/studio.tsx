@@ -3,8 +3,8 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent } from 'react'
 import {
   AudioLines, Check, CheckSquare, CircleHelp, CopyPlus, Crosshair, Download, FilePlus2, FolderOpen, Headphones,
-  Home, Layers, Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
-  SkipBack, Sliders, SlidersHorizontal, Sparkles, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
+  Home, Layers, Mic, Minus, MousePointer2, Music2, Pause, Play, Plus, Redo2, Save, Scissors, ShieldCheck,
+  SkipBack, Sliders, SlidersHorizontal, Sparkles, Square, Undo2, Upload, Volume2, VolumeX, X, ZoomIn,
 } from 'lucide-react'
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
@@ -83,6 +83,19 @@ function durationText(seconds: number) {
   return seconds < 60 ? seconds.toFixed(2) + ' s' : clock(seconds)
 }
 
+function pickRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return ''
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]
+  return candidates.find(type => MediaRecorder.isTypeSupported(type)) ?? ''
+}
+
 export function Studio() {
   const [started, setStarted] = useState(false)
   const [history, setHistory] = useState<EditHistory>({ past: [], notes: [], future: [] })
@@ -100,6 +113,7 @@ export function Studio() {
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState('')
   const [dropActive, setDropActive] = useState(false)
+  const [recorderOpen, setRecorderOpen] = useState(false)
   const [contactOpen, setContactOpen] = useState(false)
   const [contactName, setContactName] = useState('')
   const [contactEmail, setContactEmail] = useState('')
@@ -248,7 +262,7 @@ export function Studio() {
     setProjectId(crypto.randomUUID())
     if (!hasSeenTutorial()) setTutorialOpen(true)
     setStarted(true)
-    setNotice({ type: 'info', message: 'Started a blank project. Import an audio file or drop one anywhere to detect notes.' })
+    setNotice({ type: 'info', message: 'Started a blank project. Record or import an audio file to detect notes.' })
   }
 
   function returnToTitle() {
@@ -603,6 +617,19 @@ export function Studio() {
     }
   }
 
+  function openRecorder() {
+    if (busy) return
+    audio.pause()
+    audio.stopPreview()
+    clearDrag()
+    setRecorderOpen(true)
+  }
+
+  async function acceptRecordedFile(file: File) {
+    setRecorderOpen(false)
+    await load(file, false)
+  }
+
   function chooseFile(event: ChangeEvent<HTMLInputElement>, asProject: boolean) {
     const file = event.currentTarget.files?.[0]
     event.currentTarget.value = ''
@@ -640,7 +667,7 @@ export function Studio() {
   }
 
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!started || event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
+    if (!started || recorderOpen || event.defaultPrevented || event.repeat || busy || document.querySelector('[role="dialog"]')) return
     if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       event.preventDefault()
@@ -691,6 +718,9 @@ export function Studio() {
             )}
             <button type="button" className="pr-button" disabled={!!busy} onClick={startNewProject} title="Start a new project">
               <FilePlus2 size={16} aria-hidden="true" /><span>New project</span>
+            </button>
+            <button type="button" className="pr-button" disabled={!!busy} onClick={openRecorder} title="Record vocal from microphone" aria-label="Record vocal">
+              <Mic size={16} aria-hidden="true" /><span>Record</span>
             </button>
             <button type="button" className="pr-button pr-button-import" disabled={!!busy} onClick={() => loadedFile.current?.click()} title="Import audio" aria-label="Import audio">
               <Upload size={16} aria-hidden="true" /><span>Import audio</span>
@@ -759,13 +789,23 @@ export function Studio() {
               </h1>
 
               <p className="pr-hero-subtitle">
-                Detect melodies automatically, sculpt pitch glides and micro-tuning, snap tracks to any musical scale, and build layered vocal harmonies—right in your browser.
+                Record vocals directly in your browser or import a track, detect melodies automatically, sculpt pitch glides and micro-tuning, snap tracks to any musical scale, and build layered vocal harmonies.
               </p>
 
               <div className="pr-hero-actions">
                 <button
                   type="button"
                   className="pr-hero-btn pr-hero-btn-primary"
+                  disabled={!!busy}
+                  onClick={openRecorder}
+                >
+                  <Mic size={19} aria-hidden="true" />
+                  <span>Record vocal</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="pr-hero-btn pr-hero-btn-secondary"
                   disabled={!!busy}
                   onClick={() => loadedFile.current?.click()}
                 >
@@ -782,15 +822,17 @@ export function Studio() {
                   <FolderOpen size={19} aria-hidden="true" />
                   <span>Open project</span>
                 </button>
+              </div>
 
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', marginBottom: 20 }}>
                 <button
                   type="button"
-                  className="pr-hero-btn pr-hero-btn-secondary"
+                  className="pr-button"
                   disabled={!!busy}
                   onClick={startNewProject}
                 >
-                  <FilePlus2 size={19} aria-hidden="true" />
-                  <span>Start a new project</span>
+                  <FilePlus2 size={16} aria-hidden="true" />
+                  <span>Start a blank project</span>
                 </button>
               </div>
 
@@ -991,7 +1033,7 @@ export function Studio() {
                     <Music2 size={19} aria-hidden="true" />
                     <div>
                       <strong>No notes loaded yet</strong>
-                      <p>Click <b>Import audio</b> or drop a solo vocal file anywhere to detect and edit notes.</p>
+                      <p>Click <b>Record</b> or <b>Import audio</b> to capture or load a solo vocal and detect notes.</p>
                     </div>
                   </div>
                 )}
@@ -1194,6 +1236,13 @@ export function Studio() {
         </footer>
 
         {dropActive && <div className="pr-drop-overlay"><Upload size={25} aria-hidden="true" /> Drop an audio file or Pitchroom project</div>}
+
+        <AudioRecorderModal
+          open={recorderOpen}
+          onClose={() => setRecorderOpen(false)}
+          onRecorded={file => { void acceptRecordedFile(file) }}
+        />
+
         {contactOpen && (
           <div
             role="dialog"
@@ -1470,6 +1519,505 @@ export function Studio() {
   )
 }
 
+function AudioRecorderModal({ open, onClose, onRecorded }: {
+  open: boolean
+  onClose: () => void
+  onRecorded: (file: File) => void
+}) {
+  const [phase, setPhase] = useState<'idle' | 'countdown' | 'recording' | 'review'>('idle')
+  const [countdown, setCountdown] = useState(3)
+  const [useCountIn, setUseCountIn] = useState(true)
+  const [elapsedMs, setElapsedMs] = useState(0)
+  const [level, setLevel] = useState(0)
+  const [error, setError] = useState('')
+  const [takeName, setTakeName] = useState('Vocal take')
+  const [recordedFile, setRecordedFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+
+  const streamRef = useRef<MediaStream | null>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<BlobPart[]>([])
+  const meterCtxRef = useRef<AudioContext | null>(null)
+  const rafRef = useRef<number>(0)
+  const timerRef = useRef<number>(0)
+  const startedAtRef = useRef<number>(0)
+  const mimeRef = useRef<string>('')
+  const cancelledRef = useRef<boolean>(false)
+
+  function stopMeter() {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
+    if (meterCtxRef.current) {
+      void meterCtxRef.current.close().catch(() => {})
+      meterCtxRef.current = null
+    }
+    setLevel(0)
+  }
+
+  function stopStream() {
+    stopMeter()
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop()
+      }
+      streamRef.current = null
+    }
+  }
+
+  function clearTimers() {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current)
+      timerRef.current = 0
+    }
+  }
+
+  function cleanupPreviewUrl(url: string) {
+    if (url) URL.revokeObjectURL(url)
+  }
+
+  function resetAll() {
+    cancelledRef.current = true
+    clearTimers()
+    const rec = recorderRef.current
+    recorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop()
+      } catch {
+        // Ignore already-stopped recorder
+      }
+    }
+    stopStream()
+    chunksRef.current = []
+    setElapsedMs(0)
+    setCountdown(3)
+    setPhase('idle')
+    setError('')
+    setRecordedFile(null)
+    setPreviewUrl(prev => {
+      cleanupPreviewUrl(prev)
+      return ''
+    })
+  }
+
+  useEffect(() => {
+    if (!open) {
+      resetAll()
+    }
+    return () => {
+      resetAll()
+    }
+  }, [open])
+
+  function startLevelMeter(stream: MediaStream) {
+    stopMeter()
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    try {
+      const ctx = new AudioCtx()
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      analyser.smoothingTimeConstant = 0.78
+      source.connect(analyser)
+      meterCtxRef.current = ctx
+
+      const data = new Uint8Array(analyser.frequencyBinCount)
+      const tick = () => {
+        if (!meterCtxRef.current) return
+        analyser.getByteTimeDomainData(data)
+        let peak = 0
+        for (let i = 0; i < data.length; i++) {
+          const norm = Math.abs((data[i] - 128) / 128)
+          if (norm > peak) peak = norm
+        }
+        setLevel(Math.min(1, peak * 1.8))
+        rafRef.current = requestAnimationFrame(tick)
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    } catch {
+      // Meter is optional; recording still works without it
+    }
+  }
+
+  function beginMediaRecorder(stream: MediaStream) {
+    if (cancelledRef.current) return
+    if (typeof MediaRecorder === 'undefined') {
+      setError('This browser does not support in-browser audio recording.')
+      stopStream()
+      setPhase('idle')
+      return
+    }
+    const mimeType = pickRecorderMimeType()
+    mimeRef.current = mimeType
+    chunksRef.current = []
+
+    let recorder: MediaRecorder
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+    } catch {
+      recorder = new MediaRecorder(stream)
+    }
+
+    recorder.ondataavailable = (event: BlobEvent) => {
+      if (event.data && event.data.size > 0) {
+        chunksRef.current.push(event.data)
+      }
+    }
+
+    recorder.onstop = () => {
+      clearTimers()
+      stopStream()
+      if (cancelledRef.current) return
+      const resolvedMime = mimeRef.current || recorder.mimeType || 'audio/webm'
+      const blob = new Blob(chunksRef.current, { type: resolvedMime })
+      chunksRef.current = []
+      if (blob.size === 0) {
+        setError('No audio was captured. Check your microphone and try again.')
+        setPhase('idle')
+        return
+      }
+      const ext = resolvedMime.includes('mp4') ? 'm4a' : resolvedMime.includes('ogg') ? 'ogg' : 'webm'
+      const cleanBase = (takeName.trim() || 'Vocal take').replace(/[^\w\- ]+/g, '').trim() || 'Vocal take'
+      const file = new File([blob], `${cleanBase}.${ext}`, { type: resolvedMime })
+      const url = URL.createObjectURL(blob)
+      setPreviewUrl(prev => {
+        cleanupPreviewUrl(prev)
+        return url
+      })
+      setRecordedFile(file)
+      setPhase('review')
+    }
+
+    recorderRef.current = recorder
+    startedAtRef.current = performance.now()
+    setElapsedMs(0)
+    setPhase('recording')
+    recorder.start(250)
+
+    timerRef.current = window.setInterval(() => {
+      setElapsedMs(performance.now() - startedAtRef.current)
+    }, 100)
+  }
+
+  async function startRecordingFlow() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Microphone access is not supported in this browser or context.')
+      return
+    }
+    cancelledRef.current = false
+    setError('')
+    setRecordedFile(null)
+    setPreviewUrl(prev => {
+      cleanupPreviewUrl(prev)
+      return ''
+    })
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      if (cancelledRef.current) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
+      streamRef.current = stream
+      startLevelMeter(stream)
+
+      if (useCountIn) {
+        let count = 3
+        setCountdown(count)
+        setPhase('countdown')
+        timerRef.current = window.setInterval(() => {
+          count -= 1
+          if (count > 0) {
+            setCountdown(count)
+          } else {
+            clearTimers()
+            beginMediaRecorder(stream)
+          }
+        }, 850)
+      } else {
+        beginMediaRecorder(stream)
+      }
+    } catch (err) {
+      stopStream()
+      const name = err instanceof DOMException ? err.name : ''
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setError('Microphone permission was denied. Allow mic access in your browser and try again.')
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setError('No microphone was found on this device.')
+      } else {
+        setError('Could not access the microphone. Check device permissions and try again.')
+      }
+      setPhase('idle')
+    }
+  }
+
+  function stopRecording() {
+    clearTimers()
+    const rec = recorderRef.current
+    if (rec && rec.state !== 'inactive') {
+      rec.stop()
+    } else {
+      stopStream()
+      setPhase('idle')
+    }
+  }
+
+  function handleUseTake() {
+    if (!recordedFile) return
+    const resolvedMime = recordedFile.type || mimeRef.current || 'audio/webm'
+    const ext = resolvedMime.includes('mp4') ? 'm4a' : resolvedMime.includes('ogg') ? 'ogg' : 'webm'
+    const cleanBase = (takeName.trim() || 'Vocal take').replace(/[^\w\- ]+/g, '').trim() || 'Vocal take'
+    const finalFile = new File([recordedFile], `${cleanBase}.${ext}`, { type: resolvedMime })
+    resetAll()
+    onRecorded(finalFile)
+  }
+
+  if (!open) return null
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Record Vocal Audio"
+      onClick={() => {
+        resetAll()
+        onClose()
+      }}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 85,
+        background: 'rgba(20, 17, 29, 0.55)',
+        backdropFilter: 'blur(4px)',
+        display: 'grid',
+        placeItems: 'center',
+        padding: 16,
+      }}
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: 460,
+          background: '#ffffff',
+          borderRadius: 18,
+          border: '1px solid rgba(34, 29, 46, 0.12)',
+          boxShadow: '0 24px 60px rgba(20, 17, 29, 0.24)',
+          padding: '24px 26px',
+          color: '#1b152a',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <div style={{
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              background: '#f1ebff',
+              color: '#6841cf',
+              display: 'grid',
+              placeItems: 'center',
+            }}>
+              <Mic size={18} aria-hidden="true" />
+            </div>
+            <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>Record Vocal</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              resetAll()
+              onClose()
+            }}
+            aria-label="Close recorder"
+            style={{
+              background: '#f3effa',
+              border: 'none',
+              borderRadius: 8,
+              width: 30,
+              height: 30,
+              cursor: 'pointer',
+              fontWeight: 700,
+              color: '#4e465e',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <p style={{ margin: '0 0 16px', fontSize: 13.5, color: '#615970', lineHeight: 1.5 }}>
+          Sing a clear melody into your mic. When you finish, Pitchroom will detect notes automatically right in your browser.
+        </p>
+
+        <div style={{ display: 'grid', gap: 6, marginBottom: 14 }}>
+          <label htmlFor="pr-take-name" style={{ fontSize: 12.5, fontWeight: 600 }}>Take name</label>
+          <input
+            id="pr-take-name"
+            type="text"
+            value={takeName}
+            disabled={phase === 'countdown' || phase === 'recording'}
+            onChange={e => setTakeName(e.target.value)}
+            placeholder="Vocal take"
+            style={{
+              height: 38,
+              padding: '0 12px',
+              borderRadius: 10,
+              border: '1px solid #d9d1ea',
+              fontSize: 14,
+            }}
+          />
+        </div>
+
+        {(phase === 'idle' || phase === 'countdown' || phase === 'recording') && (
+          <div style={{
+            padding: 14,
+            borderRadius: 12,
+            background: '#f8f6fc',
+            border: '1px solid #e7e0f4',
+            marginBottom: 16,
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: '#5731b8' }}>
+                {phase === 'countdown'
+                  ? `Starting in ${countdown}…`
+                  : phase === 'recording'
+                    ? `Recording · ${clock(elapsedMs / 1000)}`
+                    : 'Mic input level'}
+              </span>
+              <span style={{ fontSize: 11.5, color: '#645c73' }}>
+                {Math.round(level * 100)}%
+              </span>
+            </div>
+            <div style={{
+              height: 10,
+              borderRadius: 999,
+              background: '#e5def3',
+              overflow: 'hidden',
+            }}>
+              <div style={{
+                height: '100%',
+                width: `${Math.max(4, Math.min(100, level * 100))}%`,
+                background: phase === 'recording' ? '#dc2626' : '#6841cf',
+                transition: 'width 60ms linear',
+              }} />
+            </div>
+
+            {phase === 'idle' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 13, color: '#4e465e', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={useCountIn}
+                  onChange={e => setUseCountIn(e.target.checked)}
+                />
+                <span>3-second count-in before recording</span>
+              </label>
+            )}
+          </div>
+        )}
+
+        {phase === 'review' && previewUrl && (
+          <div style={{
+            padding: 14,
+            borderRadius: 12,
+            background: '#f8f6fc',
+            border: '1px solid #e7e0f4',
+            marginBottom: 16,
+            display: 'grid',
+            gap: 10,
+          }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#1e192b' }}>
+              Take captured ({clock(elapsedMs / 1000)})
+            </div>
+            <audio src={previewUrl} controls style={{ width: '100%', height: 38 }} />
+          </div>
+        )}
+
+        {error && (
+          <div style={{
+            padding: '10px 12px',
+            borderRadius: 10,
+            fontSize: 13,
+            background: '#fef2f2',
+            color: '#991b1b',
+            border: '1px solid #fecaca',
+            marginBottom: 14,
+          }}>
+            {error}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          {phase === 'idle' && (
+            <button
+              type="button"
+              className="pr-button pr-primary"
+              onClick={() => { void startRecordingFlow() }}
+              style={{ width: '100%', justifyContent: 'center', height: 42 }}
+            >
+              <Mic size={16} aria-hidden="true" />
+              <span>Start recording</span>
+            </button>
+          )}
+
+          {(phase === 'countdown' || phase === 'recording') && (
+            <button
+              type="button"
+              onClick={stopRecording}
+              style={{
+                width: '100%',
+                height: 42,
+                borderRadius: 10,
+                border: '1px solid #fecaca',
+                background: '#dc2626',
+                color: '#fff',
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                cursor: 'pointer',
+              }}
+            >
+              <Square size={15} fill="currentColor" aria-hidden="true" />
+              <span>{phase === 'countdown' ? 'Cancel count-in' : 'Stop recording'}</span>
+            </button>
+          )}
+
+          {phase === 'review' && (
+            <>
+              <button
+                type="button"
+                className="pr-button"
+                onClick={() => {
+                  resetAll()
+                  void startRecordingFlow()
+                }}
+              >
+                Record again
+              </button>
+              <button
+                type="button"
+                className="pr-button pr-primary"
+                onClick={handleUseTake}
+              >
+                Detect notes &amp; edit
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function EffectSlider({ id, label, value, min, max, unit, disabled, change, done }: {
   id: string; label: string; value: number; min: number; max: number; unit: string; disabled: boolean
   change: (value: number) => void; done: () => void
@@ -1496,12 +2044,12 @@ function Guide() {
       <DialogContent className="pr-guide-dialog">
         <DialogHeader>
           <DialogTitle>Get started with Pitchroom</DialogTitle>
-          <DialogDescription>Import a solo vocal, open a saved project, or start fresh.</DialogDescription>
+          <DialogDescription>Record a vocal, import a track, open a saved project, or start fresh.</DialogDescription>
         </DialogHeader>
         <ol>
-          <li><Upload size={17} aria-hidden="true" /><div><strong>Import a recording</strong><p>Use a single sung melody for the clearest note detection. Choose a recording up to 5 minutes long.</p></div></li>
+          <li><Mic size={17} aria-hidden="true" /><div><strong>Record or import a vocal</strong><p>Sing a single melody into your mic or import an audio file up to 5 minutes long for clear note detection.</p></div></li>
           <li><MousePointer2 size={17} aria-hidden="true" /><div><strong>Select and edit notes</strong><p>Click a note, press and drag across empty space to box-select multiple notes, or click Select all.</p></div></li>
-          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note & Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key & Tonality to snap automatically.</p></div></li>
+          <li><Crosshair size={17} aria-hidden="true" /><div><strong>Set to note &amp; Scale snap</strong><p>Use Set to + tap any piano key twice to lock selected notes to one pitch, or choose a Key &amp; Tonality to snap automatically.</p></div></li>
         </ol>
         <DialogClose asChild><button type="button" className="pr-button pr-primary">Got it</button></DialogClose>
       </DialogContent>
