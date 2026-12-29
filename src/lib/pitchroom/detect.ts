@@ -2,10 +2,20 @@ import { MIN_NOTE_SECONDS, newNote, type PitchPoint, type VocalNote } from './mo
 
 const HOP_SECONDS = 0.010
 const YIN_THRESHOLD = 0.21
+const MIN_STABLE_NOTE_SECONDS = Math.max(MIN_NOTE_SECONDS, 0.085)
 
 function median(numbers: number[]) {
   const sorted = [...numbers].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]
+}
+
+function refinedLagPitch(differences: Float32Array, lag: number, sampleRate: number): number {
+  const left = differences[lag - 1]
+  const center = differences[lag]
+  const right = differences[lag + 1]
+  const curvature = left + right - 2 * center
+  const refinedLag = lag + (curvature > 0 ? (left - right) / (2 * curvature) : 0)
+  return 69 + 12 * Math.log2(sampleRate / refinedLag / 440)
 }
 
 export function detectNotes(input: Float32Array, inputRate: number): VocalNote[] {
@@ -37,8 +47,8 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
   }
 
   const quiet = Math.max(0.00025, peak * 0.016)
-  const maxLag = Math.ceil(sampleRate / 65)   // ~C2 (65 Hz)
-  const minLag = Math.floor(sampleRate / 1150) // ~D6 (1150 Hz)
+  const maxLag = Math.ceil(sampleRate / 65)      // ~C2 (65 Hz)
+  const minLag = Math.floor(sampleRate / 1150)  // ~D6 (1150 Hz)
   const window = Math.round(sampleRate * 0.028)
   const hop = Math.round(sampleRate * HOP_SECONDS)
   const differences = new Float32Array(maxLag + 1)
@@ -72,22 +82,18 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
       differences[lag] = total > 0 ? (sum * lag) / total : 1
     }
 
-    // Collect all local minima across the full vocal lag range so octave harmonics don't cut search short
     const candidates: Candidate[] = []
     for (let lag = Math.max(2, minLag); lag < maxLag; lag += 1) {
       const center = differences[lag]
       if (center <= YIN_THRESHOLD && center <= differences[lag - 1] && center < differences[lag + 1]) {
-        const left = differences[lag - 1]
-        const right = differences[lag + 1]
-        const curvature = left + right - 2 * center
-        const refinedLag = lag + (curvature > 0 ? (left - right) / (2 * curvature) : 0)
-        const pitch = 69 + 12 * Math.log2(sampleRate / refinedLag / 440)
-        candidates.push({ pitch, clarity: 1 - center })
+        candidates.push({
+          pitch: refinedLagPitch(differences, lag, sampleRate),
+          clarity: 1 - center,
+        })
       }
     }
 
     if (!candidates.length) {
-      // Fallback: pick global minimum if reasonably periodic
       let bestLag = -1
       let bestVal = 0.28
       for (let lag = Math.max(2, minLag); lag < maxLag; lag += 1) {
@@ -100,48 +106,56 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
         frameCandidates.push(null)
         continue
       }
-      const left = differences[bestLag - 1]
-      const center = differences[bestLag]
-      const right = differences[bestLag + 1]
-      const curvature = left + right - 2 * center
-      const refinedLag = bestLag + (curvature > 0 ? (left - right) / (2 * curvature) : 0)
       candidates.push({
-        pitch: 69 + 12 * Math.log2(sampleRate / refinedLag / 440),
-        clarity: 1 - center,
+        pitch: refinedLagPitch(differences, bestLag, sampleRate),
+        clarity: 1 - bestVal,
       })
     }
 
     frameCandidates.push(candidates)
   }
 
-  // Resolve octave continuity across frames (prevents sudden ±12 semitone jumps on harmonics)
+  // Resolve octave continuity across frames so harmonics don't register as separate high notes
   let prevTrackedPitch: number | null = null
   const frames: Array<number | null> = frameCandidates.map(candidates => {
     if (!candidates || !candidates.length) {
       prevTrackedPitch = null
       return null
     }
-    if (candidates.length === 1) {
-      prevTrackedPitch = candidates[0].pitch
-      return candidates[0].pitch
+
+    const pool: Candidate[] = [...candidates]
+    // If tracking a steady line and only an octave-up candidate appeared, also consider
+    // an octave-down candidate (-12 semitones) if it stays close to prevTrackedPitch
+    if (prevTrackedPitch !== null) {
+      for (const cand of candidates) {
+        if (cand.pitch - prevTrackedPitch > 9.5 && cand.pitch - 12 >= 36) {
+          pool.push({ pitch: cand.pitch - 12, clarity: cand.clarity * 0.92 })
+        }
+      }
     }
 
-    let bestChoice = candidates[0]
+    let bestChoice = pool[0]
     let bestScore = -Infinity
-    for (const cand of candidates) {
-      // Slightly favor lower fundamental lags over upper octave harmonics when clarity is close
-      let score = cand.clarity * 1.4 - cand.pitch * 0.004
+    for (const cand of pool) {
+      let score = cand.clarity * 1.35 - cand.pitch * 0.005
       if (prevTrackedPitch !== null) {
-        const dist = Math.abs(cand.pitch - prevTrackedPitch)
-        const octaveDist = Math.abs(dist - 12)
-        if (octaveDist < 0.85) score -= 0.45
-        else score -= Math.min(dist, 12) * 0.045
+        const diff = cand.pitch - prevTrackedPitch
+        const absDiff = Math.abs(diff)
+        if (absDiff <= 1.2) {
+          score += 0.65
+        } else if (Math.abs(absDiff - 12) < 1.1) {
+          // Strongly penalize octave jumps (especially upward harmonic jumps)
+          score -= diff > 0 ? 1.15 : 0.75
+        } else {
+          score -= Math.min(absDiff, 12) * 0.055
+        }
       }
       if (score > bestScore) {
         bestScore = score
         bestChoice = cand
       }
     }
+
     prevTrackedPitch = bestChoice.pitch
     return bestChoice.pitch
   })
@@ -173,7 +187,7 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
     return neighbors.length >= 3 ? median(neighbors) : pitch
   })
 
-  // Segment into clean musical notes using semitone hysteresis (avoids splitting vibrato)
+  // Segment into clean musical notes using semitone hysteresis
   const notes: VocalNote[] = []
   const frameTime = hop / sampleRate
   const duration = input.length / inputRate
@@ -184,7 +198,7 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
     if (!contour.length) return
     const start = Math.max(0, contour[0].time - frameTime / 2)
     const end = Math.min(duration, contour[contour.length - 1].time + frameTime / 2)
-    if (end - start >= MIN_NOTE_SECONDS) {
+    if (end - start >= MIN_STABLE_NOTE_SECONDS) {
       const typicalPitch = median(contour.map(point => point.pitch))
       notes.push(newNote('vocal-' + (notes.length + 1), start, end, typicalPitch, contour))
     }
@@ -203,7 +217,6 @@ export function detectNotes(input: Float32Array, inputRate: number): VocalNote[]
       if (Math.abs(pitch - currentCenter) > 0.82) {
         pendingSplit += 1
         if (pendingSplit >= 3) {
-          // Trim the 2 transition frames from the previous note and start the new note cleanly
           const carried = contour.splice(-2)
           finish()
           contour = carried
